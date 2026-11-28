@@ -1,0 +1,61 @@
+{
+ "streams": [
+  {
+   "index": 0,
+   "codec_name": "hevc",
+   "codec_type": "video",
+   "width": 1920,
+   "height": 1080,
+   "pix_fmt": "yuv420p10le",
+   "color_range": "tv",
+   "color_space": "bt2020nc",
+   "color_transfer": "arib-std-b67",
+   "color_primaries": "bt2020",
+   "r_frame_rate": "30/1",
+   "avg_frame_rate": "18000/601",
+   "nb_frames": "601",
+   "duration": "20.033333",
+   "tags": {
+    "creation_time": "2026-11-01T10:00:00.000000Z",
+    "handler_name": "Core Media Video"
+   },
+   "side_data_list": [
+    {
+     "side_data_type": "DOVI configuration record",
+     "dv_profile": 8,
+     "dv_bl_signal_compatibility_id": 4
+    },
+    {
+     "side_data_type": "Display Matrix",
+     "displaymatrix": "\n00000000:            0       65536           0\n00000001:       -65536           0           0\n00000002:            0           0  1073741824\n",
+     "rotation": -90
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "sample_rate": "44100",
+   "channels": 2,
+   "nb_frames": "863",
+   "duration": "20.039909"
+  },
+  {
+   "index": 2,
+   "codec_name": "none",
+   "codec_type": "data",
+   "tags": {
+    "handler_name": "Core Media Metadata"
+   }
+  }
+ ],
+ "format": {
+  "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+  "duration": "20.040000",
+  "tags": {
+   "com.apple.quicktime.make": "Apple",
+   "com.apple.quicktime.location.ISO6709": "+35.6812+139.7671+040.000/"
+  }
+ }
+}
