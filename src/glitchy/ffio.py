@@ -10,6 +10,9 @@ from glitchy.errors import RuntimeFailure
 from glitchy.probe import VideoInfo
 
 CRF = "18"
+# hevc/h264_videotoolbox quality; 65 matched x265 CRF 18 in SSIM on a 4K HLG
+# iPhone clip at about 30% more bitrate
+VT_QUALITY = "65"
 _STDERR_TAIL = 40
 
 # ffprobe colorspace name -> swscale color matrix name
@@ -40,6 +43,20 @@ def _scale_filter(info: VideoInfo, direction: str) -> str:
     if yuv_range:
         opts.append(f"{direction}_range={yuv_range}")
     return "scale=" + ":".join(opts) if opts else "null"
+
+
+def _output_filter(info: VideoInfo) -> str:
+    # hevc_videotoolbox takes colour info from the frames, not from -color_*
+    # options, so tag the frames themselves
+    params = {
+        "color_primaries": info.color_primaries,
+        "color_trc": info.color_transfer,
+        "colorspace": info.color_space,
+        "range": info.color_range,
+    }
+    tags = ":".join(f"{k}={v}" for k, v in params.items() if v)
+    scale = _scale_filter(info, "out")
+    return f"{scale},setparams={tags}" if tags else scale
 
 
 def _container(path: Path) -> str:
@@ -73,7 +90,7 @@ def build_decode_args(path: Path, info: VideoInfo) -> list[str]:
     ]
 
 
-def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
+def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "software") -> list[str]:
     out_pix_fmt = "yuv420p10le" if info.bit_depth > 8 else "yuv420p"
     args = [
         "ffmpeg", "-v", "error", "-nostdin", "-y",
@@ -90,8 +107,8 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
         args += ["-c:a", "copy"]
     args += [
         "-map_metadata", "1", "-movflags", "use_metadata_tags",
-        "-vf", _scale_filter(info, "out"),
-        "-pix_fmt", out_pix_fmt, "-crf", CRF, "-preset", "medium",
+        "-vf", _output_filter(info),
+        "-pix_fmt", out_pix_fmt,
     ]
     tags = {
         "-color_primaries": info.color_primaries,
@@ -103,7 +120,14 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
         if value:
             args += [flag, value]
 
-    if info.codec == "hevc":
+    if encoder == "videotoolbox":
+        args += ["-c:v", f"{info.codec}_videotoolbox", "-q:v", VT_QUALITY]
+        if info.codec == "hevc":
+            if info.bit_depth > 8:
+                args += ["-profile:v", "main10"]
+            args += ["-tag:v", "hvc1"]
+    elif info.codec == "hevc":
+        args += ["-crf", CRF, "-preset", "medium"]
         # libx265 writes colour info into the bitstream only via its own params
         x265 = ["log-level=error"]
         for key, value in [
@@ -118,7 +142,7 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
         # Apple players refuse the default hev1 tag in both mov and mp4
         args += ["-c:v", "libx265", "-x265-params", ":".join(x265), "-tag:v", "hvc1"]
     else:
-        args += ["-c:v", "libx264"]
+        args += ["-c:v", "libx264", "-crf", CRF, "-preset", "medium"]
 
     return args + ["-f", _container(dst), str(dst)]
 
@@ -163,11 +187,11 @@ class Decoder:
 
 
 class Encoder:
-    def __init__(self, src: Path, dst_tmp: Path, info: VideoInfo):
+    def __init__(self, src: Path, dst_tmp: Path, info: VideoInfo, encoder: str = "software"):
         self._dst = dst_tmp
         self._dtype = _dtype(info)
         self._proc = subprocess.Popen(
-            build_encode_args(src, dst_tmp, info), stdin=subprocess.PIPE, stderr=subprocess.PIPE
+            build_encode_args(src, dst_tmp, info, encoder), stdin=subprocess.PIPE, stderr=subprocess.PIPE
         )
         self._stderr = _StderrTail(self._proc.stderr)
 

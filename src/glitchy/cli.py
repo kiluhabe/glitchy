@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from glitchy.errors import GlitchyError, UsageError
-from glitchy.names import EFFECT_NAMES, MOTION_NAMES, TARGET_NAMES
+from glitchy.names import EFFECT_NAMES, ENCODER_NAMES, MOTION_NAMES, TARGET_NAMES
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,6 +24,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME[:MODEL]",
         help="mediapipe or yunet, optionally with a model path (default mediapipe)",
     )
+    parser.add_argument(
+        "--encoder",
+        choices=ENCODER_NAMES,
+        default="software",
+        help="software (libx265/libx264, smallest files) or videotoolbox "
+        "(macOS hardware, much faster, about 30%% larger files)",
+    )
     parser.add_argument("--seed", type=int, help="fix the jitter randomness")
     parser.add_argument("--force", action="store_true", help="overwrite an existing output")
     return parser
@@ -43,7 +50,7 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"--max-faces must be at least 1, got {args.max_faces}")
     spec = parse_detector_spec(args.detector)
 
-    check_dependencies(spec)
+    check_dependencies(spec, args.encoder)
 
     from glitchy.pipeline import Options, resolve_output, run
     from glitchy.probe import probe
@@ -61,6 +68,7 @@ def _run(args: argparse.Namespace) -> None:
         detector=spec,
         seed=args.seed,
         force=args.force,
+        encoder=args.encoder,
     )
     run(opts, info)
     print(f"wrote {output}", file=sys.stderr)

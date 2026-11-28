@@ -43,3 +43,14 @@ def test_deps_missing_encoder(monkeypatch, model):
     monkeypatch.setattr(deps, "_ffmpeg_encoders", lambda: {"libx264"})
     with pytest.raises(DependencyError, match="libx265"):
         deps.check_dependencies(DetectorSpec("yunet", model))
+
+
+def test_deps_videotoolbox_needs_only_videotoolbox_encoders(monkeypatch, model):
+    monkeypatch.setattr(deps, "_ffmpeg_encoders", lambda: {"hevc_videotoolbox", "h264_videotoolbox"})
+    deps.check_dependencies(DetectorSpec("yunet", model), encoder="videotoolbox")
+
+
+def test_deps_missing_videotoolbox(monkeypatch, model):
+    monkeypatch.setattr(deps, "_ffmpeg_encoders", lambda: {"libx264", "libx265"})
+    with pytest.raises(DependencyError, match="hevc_videotoolbox"):
+        deps.check_dependencies(DetectorSpec("yunet", model), encoder="videotoolbox")

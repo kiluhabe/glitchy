@@ -33,6 +33,7 @@ class Options:
     detector: DetectorSpec
     seed: int | None
     force: bool
+    encoder: str = "software"
 
 
 OUTPUT_SUFFIXES = (".mov", ".mp4", ".m4v")
@@ -125,7 +126,7 @@ def run(
     glitcher = _Glitcher(opts)
     progress = _Progress(info.frame_count)
     tmp = _tmp_path(opts.output)
-    encoder = Encoder(opts.input, tmp, info)
+    encoder = Encoder(opts.input, tmp, info, opts.encoder)
     faces_seen = False
     n = 0
     try:

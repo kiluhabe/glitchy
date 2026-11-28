@@ -58,6 +58,20 @@ def test_build_encode_args_hevc_mp4_uses_hvc1():
     assert "-tag:v hvc1" in args and "-f mp4" in args
 
 
+def test_build_encode_args_videotoolbox_hevc():
+    args = joined(build_encode_args(Path("in.mov"), Path("out.mov"), HLG, encoder="videotoolbox"))
+    for part in ["-c:v hevc_videotoolbox", "-profile:v main10", "-pix_fmt yuv420p10le",
+                 "-color_trc arib-std-b67", "-color_primaries bt2020", "-tag:v hvc1", "-c:a copy"]:
+        assert part in args, part
+    assert "libx265" not in args and "-x265-params" not in args and "-crf" not in args
+
+
+def test_build_encode_args_videotoolbox_h264():
+    args = joined(build_encode_args(Path("in.mp4"), Path("out.mp4"), H264, encoder="videotoolbox"))
+    assert "-c:v h264_videotoolbox" in args
+    assert "libx264" not in args and "main10" not in args
+
+
 def decode_all(path: Path) -> list[np.ndarray]:
     info = probe(path)
     with Decoder(path, info) as dec:
@@ -85,13 +99,20 @@ def test_decode_rotated(make_video):
     assert frames[0].shape == (320, 240, 3)
 
 
-def passthrough(src: Path, dst: Path) -> None:
+def passthrough(src: Path, dst: Path, encoder: str = "software") -> None:
     info = probe(src)
-    enc = Encoder(src, dst, info)
+    enc = Encoder(src, dst, info, encoder)
     with Decoder(src, info) as dec:
         for frame in dec:
             enc.write(frame)
     enc.close()
+
+
+def has_videotoolbox() -> bool:
+    # listed encoders are not enough: sandboxes and VMs refuse the hardware session
+    probe_encode = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.1",
+                    "-c:v", "hevc_videotoolbox", "-f", "null", "-"]
+    return subprocess.run(probe_encode, capture_output=True).returncode == 0
 
 
 def audio_md5(path: Path) -> str:
@@ -102,6 +123,7 @@ def audio_md5(path: Path) -> str:
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("encoder", ["software", "videotoolbox"])
 @pytest.mark.parametrize(
     "name,kwargs",
     [
@@ -109,10 +131,12 @@ def audio_md5(path: Path) -> str:
         ("sdr.mp4", dict(codec="h264", bit_depth=8)),
     ],
 )
-def test_passthrough_roundtrip(make_video, tmp_path, name, kwargs):
+def test_passthrough_roundtrip(make_video, tmp_path, name, kwargs, encoder):
+    if encoder == "videotoolbox" and not has_videotoolbox():
+        pytest.skip("ffmpeg has no videotoolbox encoders")
     src = make_video(name, **kwargs)
     dst = tmp_path / f"out-{name}"
-    passthrough(src, dst)
+    passthrough(src, dst, encoder)
     a, b = probe(src), probe(dst)
     for field in ["codec", "pix_fmt", "bit_depth", "color_primaries", "color_transfer",
                   "color_space", "color_range", "width", "height", "fps", "has_audio"]:

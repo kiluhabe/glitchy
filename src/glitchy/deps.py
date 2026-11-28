@@ -7,7 +7,10 @@ from glitchy.errors import DependencyError
 
 _BASE_MODULES = ("numpy", "cv2")
 _BINARIES = ("ffmpeg", "ffprobe")
-_ENCODERS = ("libx264", "libx265")
+_ENCODERS = {
+    "software": ("libx264", "libx265"),
+    "videotoolbox": ("h264_videotoolbox", "hevc_videotoolbox"),
+}
 _MODULE_PACKAGES = {"cv2": "opencv-contrib-python"}
 
 
@@ -18,7 +21,7 @@ def _ffmpeg_encoders() -> set[str]:
     return {line.split()[1] for line in out.splitlines() if len(line.split()) > 1}
 
 
-def check_dependencies(spec: DetectorSpec) -> None:
+def check_dependencies(spec: DetectorSpec, encoder: str = "software") -> None:
     missing: list[str] = []
 
     for module in _BASE_MODULES + DETECTORS[spec.name].required_modules:
@@ -35,9 +38,9 @@ def check_dependencies(spec: DetectorSpec) -> None:
 
     if "ffmpeg" in found:
         encoders = _ffmpeg_encoders()
-        for encoder in _ENCODERS:
-            if encoder not in encoders:
-                missing.append(f"ffmpeg encoder '{encoder}' (install an ffmpeg built with it)")
+        for name in _ENCODERS[encoder]:
+            if name not in encoders:
+                missing.append(f"ffmpeg encoder '{name}' (install an ffmpeg built with it)")
 
     if not spec.model.is_file():
         missing.append(f"model file for detector '{spec.name}': {spec.model}")
