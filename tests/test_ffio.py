@@ -1,0 +1,145 @@
+import json
+import subprocess
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from glitchy.errors import RuntimeFailure
+from glitchy.ffio import Decoder, Encoder, build_encode_args
+from glitchy.probe import VideoInfo, probe
+
+HLG = VideoInfo(
+    codec="hevc", width=1080, height=1920, fps=Fraction(30), frame_count=60, bit_depth=10,
+    pix_fmt="yuv420p10le", color_primaries="bt2020", color_transfer="arib-std-b67",
+    color_space="bt2020nc", color_range="tv", rotation=90, has_audio=True,
+)
+H264 = replace(
+    HLG, codec="h264", width=1280, height=720, bit_depth=8, pix_fmt="yuv420p",
+    color_primaries="bt709", color_transfer="bt709", color_space="bt709", rotation=0,
+)
+
+
+def joined(args: list[str]) -> str:
+    return " ".join(args)
+
+
+def test_build_encode_args_hevc_hlg():
+    args = joined(build_encode_args(Path("in.mov"), Path("out.mov"), HLG))
+    for part in ["-c:v libx265", "-pix_fmt yuv420p10le", "-color_trc arib-std-b67",
+                 "-color_primaries bt2020", "-colorspace bt2020nc", "-tag:v hvc1",
+                 "-c:a copy", "-map 1:a?", "-crf 18", "-map_metadata 1",
+                 "-movflags use_metadata_tags", "transfer=arib-std-b67", "-f mov",
+                 "-s 1080x1920", "-pix_fmt rgb48le"]:
+        assert part in args, part
+
+
+def test_build_encode_args_h264():
+    args = joined(build_encode_args(Path("in.mp4"), Path("out.mp4"), H264))
+    assert "-c:v libx264" in args
+    assert "-pix_fmt yuv420p " in args
+    assert "-pix_fmt rgb24" in args
+    assert "hvc1" not in args
+    assert "-f mp4" in args
+
+
+def decode_all(path: Path) -> list[np.ndarray]:
+    info = probe(path)
+    with Decoder(path, info) as dec:
+        return list(dec)
+
+
+def psnr(a: np.ndarray, b: np.ndarray) -> float:
+    peak = float(np.iinfo(a.dtype).max)
+    mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
+    return 99.0 if mse == 0 else 10 * np.log10(peak**2 / mse)
+
+
+@pytest.mark.slow
+def test_decode_frame_count_and_dtype(make_video):
+    src = make_video("hlg.mov", codec="hevc", bit_depth=10, hlg=True)
+    frames = decode_all(src)
+    assert abs(len(frames) - 60) <= 1
+    assert frames[0].dtype == np.uint16 and frames[0].shape == (240, 320, 3)
+
+
+@pytest.mark.slow
+def test_decode_rotated(make_video):
+    src = make_video("rot.mov", codec="hevc", bit_depth=10, hlg=True, rotate=90)
+    frames = decode_all(src)
+    assert frames[0].shape == (320, 240, 3)
+
+
+def passthrough(src: Path, dst: Path) -> None:
+    info = probe(src)
+    enc = Encoder(src, dst, info)
+    with Decoder(src, info) as dec:
+        for frame in dec:
+            enc.write(frame)
+    enc.close()
+
+
+def audio_md5(path: Path) -> str:
+    return subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-c", "copy", "-f", "md5", "-"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "name,kwargs",
+    [
+        ("hlg.mov", dict(codec="hevc", bit_depth=10, hlg=True)),
+        ("sdr.mp4", dict(codec="h264", bit_depth=8)),
+    ],
+)
+def test_passthrough_roundtrip(make_video, tmp_path, name, kwargs):
+    src = make_video(name, **kwargs)
+    dst = tmp_path / f"out-{name}"
+    passthrough(src, dst)
+    a, b = probe(src), probe(dst)
+    for field in ["codec", "pix_fmt", "bit_depth", "color_primaries", "color_transfer",
+                  "color_space", "color_range", "width", "height", "fps", "has_audio"]:
+        assert getattr(a, field) == getattr(b, field), field
+    assert abs(a.frame_count - b.frame_count) <= 1
+    assert audio_md5(src) == audio_md5(dst)
+    if kwargs["codec"] == "hevc":
+        tag = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=codec_tag_string", "-of", "json", str(dst)],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        assert json.loads(tag)["streams"][0]["codec_tag_string"] == "hvc1"
+    # CRF 18 + 4:2:0 round trip lands around 37-39 dB on testsrc2; a wrong
+    # YUV<->RGB matrix drops it to about 31 dB
+    values = [psnr(fa, fb) for fa, fb in zip(decode_all(src), decode_all(dst))]
+    assert np.mean(values) > 34
+
+
+@pytest.mark.slow
+def test_encoder_abort_removes_tmp(make_video, tmp_path):
+    src = make_video("sdr.mp4")
+    dst = tmp_path / "partial.mp4"
+    info = probe(src)
+    enc = Encoder(src, dst, info)
+    with Decoder(src, info) as dec:
+        enc.write(next(iter(dec)))
+    enc.abort()
+    assert not dst.exists()
+
+
+@pytest.mark.slow
+def test_encoder_failure_raises(make_video, tmp_path):
+    src = make_video("sdr.mp4")
+    info = probe(src)
+    # odd width is rejected by libx264 for yuv420p, so ffmpeg exits non-zero
+    bad = replace(info, width=info.width + 1)
+    enc = Encoder(src, tmp_path / "bad.mp4", bad)
+    with pytest.raises(RuntimeFailure, match="ffmpeg"):
+        for _ in range(30):
+            enc.write(np.zeros((bad.height, bad.width, 3), dtype=np.uint8))
+        enc.close()
+    assert not (tmp_path / "bad.mp4").exists()
