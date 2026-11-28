@@ -127,8 +127,10 @@ class Decoder:
     def __init__(self, path: Path, info: VideoInfo):
         self._info = info
         self._frame_bytes = info.width * info.height * 3 * np.dtype(_dtype(info)).itemsize
+        # Unbuffered + readinto: a buffered read() of a 50 MB 4K frame copies it
+        # through 64 KB pipe chunks twice and halves throughput on macOS.
         self._proc = subprocess.Popen(
-            build_decode_args(path, info), stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            build_decode_args(path, info), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
         self._stderr = _StderrTail(self._proc.stderr)
 
@@ -140,13 +142,21 @@ class Decoder:
             self._proc.kill()
         self._proc.wait()
 
+    def _read_frame(self) -> bytearray | None:
+        buf = bytearray(self._frame_bytes)
+        view = memoryview(buf)
+        got = 0
+        while got < self._frame_bytes:
+            n = self._proc.stdout.readinto(view[got:])
+            if not n:
+                return None
+            got += n
+        return buf
+
     def __iter__(self) -> Iterator[np.ndarray]:
         shape = (self._info.height, self._info.width, 3)
         dtype = _dtype(self._info)
-        while True:
-            buf = self._proc.stdout.read(self._frame_bytes)
-            if len(buf) < self._frame_bytes:
-                break
+        while (buf := self._read_frame()) is not None:
             yield np.frombuffer(buf, dtype=dtype).reshape(shape)
         if self._proc.wait() != 0:
             raise RuntimeFailure(f"ffmpeg decode failed:\n{self._stderr.text()}")
@@ -163,7 +173,7 @@ class Encoder:
 
     def write(self, frame: np.ndarray) -> None:
         try:
-            self._proc.stdin.write(np.ascontiguousarray(frame, dtype=self._dtype).tobytes())
+            self._proc.stdin.write(memoryview(np.ascontiguousarray(frame, dtype=self._dtype)).cast("B"))
         except BrokenPipeError:
             self._fail()
 
