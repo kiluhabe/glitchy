@@ -53,6 +53,12 @@ def test_unknown_audio_codec_excluded():
     assert info.audio_streams == (1,)
 
 
+def test_audio_reported_as_unknown_excluded():
+    data = load("probe_iphone_hlg.json")
+    data["streams"].append({"index": 3, "codec_name": "unknown", "codec_type": "audio"})
+    assert parse_probe(data).audio_streams == (1,)
+
+
 def test_only_unknown_audio_means_no_audio():
     data = load("probe_no_nb_frames.json")
     data["streams"].append({"index": 1, "codec_type": "audio"})

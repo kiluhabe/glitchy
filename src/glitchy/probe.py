@@ -87,7 +87,7 @@ def parse_probe(data: dict) -> VideoInfo:
         audio_streams=tuple(
             int(s["index"])
             for s in streams
-            if s.get("codec_type") == "audio" and s.get("codec_name") not in (None, "", "none")
+            if s.get("codec_type") == "audio" and s.get("codec_name") not in (None, "", "none", "unknown")
         ),
     )
 
