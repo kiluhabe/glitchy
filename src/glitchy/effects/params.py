@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 
 from glitchy.errors import UsageError
+from glitchy.names import EFFECT_NAMES, MOTION_NAMES  # noqa: F401  (re-exported)
 
 JITTER_RATIO = 0.3
 
@@ -19,7 +20,6 @@ _RANGES: dict[str, dict[str, tuple[float, float]]] = {
 }
 _STRENGTH_KEY = {"pixelsort": "band", "displace": "amp"}
 
-EFFECT_NAMES = tuple(_RANGES)
 
 
 @dataclass(frozen=True)

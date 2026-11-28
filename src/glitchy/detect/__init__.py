@@ -1,11 +1,14 @@
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
-
-import numpy as np
+from typing import TYPE_CHECKING, Protocol
 
 from glitchy.errors import UsageError
+
+if TYPE_CHECKING:
+    import numpy as np
 
 MIN_SCORE = 0.5
 MODELS_DIR = Path(__file__).resolve().parents[3] / "models"
