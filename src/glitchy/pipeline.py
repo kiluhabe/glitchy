@@ -15,6 +15,7 @@ from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.ffio import Decoder, Encoder, thumbnail_size
 from glitchy.mask import block_region, mosaic
 from glitchy.motion import MOTIONS
+from glitchy.overlap import BackgroundWriter, prefetch
 from glitchy.probe import VideoInfo
 
 DETECT_LONG_SIDE = 1280
@@ -144,16 +145,22 @@ def run(
     progress = _Progress("render", total)
     tmp = _tmp_path(opts.output)
     encoder = Encoder(opts.input, tmp, info, opts.encoder)
+    writer = BackgroundWriter(encoder.write)
     n = 0
     try:
         with Decoder(opts.input, info) as decoder:
-            for frame in decoder:
-                encoder.write(glitcher.apply(frame, plan.frames[min(n, total - 1)]))
+            for frame in prefetch(iter(decoder)):
+                writer.submit(glitcher.apply(frame, plan.frames[min(n, total - 1)]))
                 n += 1
                 progress.update(n)
+        writer.flush()
         progress.update(n, final=True)
         encoder.close()
         os.replace(tmp, opts.output)
     except BaseException:
-        encoder.abort()
+        encoder.abort()  # first: unblocks a write stuck on the pipe
+        try:
+            writer.flush()
+        except BaseException:
+            pass
         raise
