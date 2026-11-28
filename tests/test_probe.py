@@ -46,6 +46,19 @@ def test_frame_count_fallback():
     assert not info.has_audio
 
 
+def test_unknown_audio_codec_excluded():
+    data = load("probe_iphone_hlg.json")
+    data["streams"].append({"index": 3, "codec_name": "none", "codec_type": "audio"})
+    info = parse_probe(data)
+    assert info.audio_streams == (1,)
+
+
+def test_only_unknown_audio_means_no_audio():
+    data = load("probe_no_nb_frames.json")
+    data["streams"].append({"index": 1, "codec_type": "audio"})
+    assert not parse_probe(data).has_audio
+
+
 def test_unsupported_codec():
     data = load("probe_h264_mp4.json")
     data["streams"][0]["codec_name"] = "prores"

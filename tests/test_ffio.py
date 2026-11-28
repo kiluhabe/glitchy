@@ -14,7 +14,7 @@ from glitchy.probe import VideoInfo, probe
 HLG = VideoInfo(
     codec="hevc", width=1080, height=1920, fps=Fraction(30), frame_count=60, bit_depth=10,
     pix_fmt="yuv420p10le", color_primaries="bt2020", color_transfer="arib-std-b67",
-    color_space="bt2020nc", color_range="tv", rotation=90, has_audio=True,
+    color_space="bt2020nc", color_range="tv", rotation=90, audio_streams=(1,),
 )
 H264 = replace(
     HLG, codec="h264", width=1280, height=720, bit_depth=8, pix_fmt="yuv420p",
@@ -30,7 +30,7 @@ def test_build_encode_args_hevc_hlg():
     args = joined(build_encode_args(Path("in.mov"), Path("out.mov"), HLG))
     for part in ["-c:v libx265", "-pix_fmt yuv420p10le", "-color_trc arib-std-b67",
                  "-color_primaries bt2020", "-colorspace bt2020nc", "-tag:v hvc1",
-                 "-c:a copy", "-map 1:a?", "-crf 18", "-map_metadata 1",
+                 "-c:a copy", "-map 1:1", "-crf 18", "-map_metadata 1",
                  "-movflags use_metadata_tags", "transfer=arib-std-b67", "-f mov",
                  "-s 1080x1920", "-pix_fmt rgb48le"]:
         assert part in args, part
@@ -43,6 +43,19 @@ def test_build_encode_args_h264():
     assert "-pix_fmt rgb24" in args
     assert "hvc1" not in args
     assert "-f mp4" in args
+
+
+def test_build_encode_args_maps_known_audio_only():
+    args = build_encode_args(Path("in.mov"), Path("out.mov"), replace(HLG, audio_streams=(1, 3)))
+    assert "-map 1:1 -map 1:3" in joined(args)
+    assert "1:a" not in joined(args)
+    silent = joined(build_encode_args(Path("in.mov"), Path("out.mov"), replace(HLG, audio_streams=())))
+    assert "-map 1:" not in silent and "-c:a" not in silent
+
+
+def test_build_encode_args_hevc_mp4_uses_hvc1():
+    args = joined(build_encode_args(Path("in.mp4"), Path("out.mp4"), HLG))
+    assert "-tag:v hvc1" in args and "-f mp4" in args
 
 
 def decode_all(path: Path) -> list[np.ndarray]:

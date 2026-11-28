@@ -35,8 +35,13 @@ class Options:
     force: bool
 
 
+OUTPUT_SUFFIXES = (".mov", ".mp4", ".m4v")
+
+
 def resolve_output(input: Path, output: Path | None, force: bool) -> Path:
     dst = output or input.with_name(f"{input.stem}_glitched{input.suffix}")
+    if dst.suffix.lower() not in OUTPUT_SUFFIXES:
+        raise UsageError(f"output must be one of {', '.join(OUTPUT_SUFFIXES)}: {dst}")
     if dst.resolve() == input.resolve():
         raise UsageError("output must differ from the input file")
     if dst.exists() and not force:

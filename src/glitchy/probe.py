@@ -23,7 +23,11 @@ class VideoInfo:
     color_space: str | None
     color_range: str | None
     rotation: int  # clockwise degrees applied on display: 0/90/180/270
-    has_audio: bool
+    audio_streams: tuple[int, ...]  # input stream indices whose codec ffmpeg can copy
+
+    @property
+    def has_audio(self) -> bool:
+        return bool(self.audio_streams)
 
 
 def _rotation(stream: dict) -> int:
@@ -80,7 +84,11 @@ def parse_probe(data: dict) -> VideoInfo:
         color_space=_known(video.get("color_space")),
         color_range=_known(video.get("color_range")),
         rotation=rotation,
-        has_audio=any(s.get("codec_type") == "audio" for s in streams),
+        audio_streams=tuple(
+            int(s["index"])
+            for s in streams
+            if s.get("codec_type") == "audio" and s.get("codec_name") not in (None, "", "none")
+        ),
     )
 
 

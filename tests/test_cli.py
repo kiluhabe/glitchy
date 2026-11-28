@@ -27,6 +27,21 @@ def test_output_path_default_and_force(tmp_path):
     assert resolve_output(src, None, force=True) == expected
 
 
+@pytest.mark.parametrize("suffix", [".mkv", ".avi", ""])
+def test_output_rejects_unsupported_suffix(tmp_path, suffix):
+    src = tmp_path / "clip.mov"
+    src.touch()
+    with pytest.raises(UsageError):
+        resolve_output(src, tmp_path / f"out{suffix}", force=False)
+
+
+@pytest.mark.parametrize("suffix", [".mov", ".MP4", ".m4v"])
+def test_output_accepts_supported_suffix(tmp_path, suffix):
+    src = tmp_path / "clip.mov"
+    src.touch()
+    assert resolve_output(src, tmp_path / f"out{suffix}", force=False).suffix == suffix
+
+
 def test_output_cannot_be_input(tmp_path):
     src = tmp_path / "clip.mp4"
     src.touch()

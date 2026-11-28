@@ -80,7 +80,15 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
         "-f", "rawvideo", "-pix_fmt", _raw_pix_fmt(info),
         "-s", f"{info.width}x{info.height}", "-r", str(info.fps), "-i", "-",
         "-i", str(src),
-        "-map", "0:v", "-map", "1:a?", "-c:a", "copy",
+        "-map", "0:v",
+    ]
+    # Map only audio ffmpeg recognises: iPhone spatial-audio tracks can carry a
+    # codec ffmpeg cannot identify, and copying one makes the mux fail.
+    for index in info.audio_streams:
+        args += ["-map", f"1:{index}"]
+    if info.audio_streams:
+        args += ["-c:a", "copy"]
+    args += [
         "-map_metadata", "1", "-movflags", "use_metadata_tags",
         "-vf", _scale_filter(info, "out"),
         "-pix_fmt", out_pix_fmt, "-crf", CRF, "-preset", "medium",
@@ -107,9 +115,8 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo) -> list[str]:
                 x265.append(f"{key}={value}")
         if info.color_range:
             x265.append("range=" + ("full" if info.color_range == "pc" else "limited"))
-        args += ["-c:v", "libx265", "-x265-params", ":".join(x265)]
-        if _container(dst) == "mov":
-            args += ["-tag:v", "hvc1"]
+        # Apple players refuse the default hev1 tag in both mov and mp4
+        args += ["-c:v", "libx265", "-x265-params", ":".join(x265), "-tag:v", "hvc1"]
     else:
         args += ["-c:v", "libx264"]
 
