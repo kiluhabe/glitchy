@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from glitchy.errors import RuntimeFailure
+from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.probe import VideoInfo
 
 CRF = "18"
@@ -99,6 +99,9 @@ def build_decode_args(path: Path, info: VideoInfo, size: tuple[int, int] | None 
 
 def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "software") -> list[str]:
     out_pix_fmt = "yuv420p10le" if info.bit_depth > 8 else "yuv420p"
+    if encoder == "videotoolbox" and info.bit_depth > 8:
+        # VideoToolbox takes p010le only; naming it skips a hidden conversion
+        out_pix_fmt = "p010le"
     args = [
         "ffmpeg", "-v", "error", "-nostdin", "-y",
         "-f", "rawvideo", "-pix_fmt", _raw_pix_fmt(info),
@@ -128,6 +131,8 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "sof
             args += [flag, value]
 
     if encoder == "videotoolbox":
+        if info.codec == "h264" and info.bit_depth > 8:
+            raise UsageError("h264_videotoolbox cannot encode 10-bit video; use --encoder software")
         args += ["-c:v", f"{info.codec}_videotoolbox", "-q:v", VT_QUALITY]
         if info.codec == "hevc":
             if info.bit_depth > 8:

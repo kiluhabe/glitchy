@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from glitchy.errors import RuntimeFailure
+from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.ffio import Decoder, Encoder, build_encode_args, thumbnail_size
 from glitchy.probe import VideoInfo, probe
 
@@ -60,10 +60,15 @@ def test_build_encode_args_hevc_mp4_uses_hvc1():
 
 def test_build_encode_args_videotoolbox_hevc():
     args = joined(build_encode_args(Path("in.mov"), Path("out.mov"), HLG, encoder="videotoolbox"))
-    for part in ["-c:v hevc_videotoolbox", "-profile:v main10", "-pix_fmt yuv420p10le",
+    for part in ["-c:v hevc_videotoolbox", "-profile:v main10", "-pix_fmt p010le",
                  "-color_trc arib-std-b67", "-color_primaries bt2020", "-tag:v hvc1", "-c:a copy"]:
         assert part in args, part
     assert "libx265" not in args and "-x265-params" not in args and "-crf" not in args
+
+
+def test_build_encode_args_videotoolbox_rejects_10bit_h264():
+    with pytest.raises(UsageError, match="software"):
+        build_encode_args(Path("in.mp4"), Path("out.mp4"), replace(H264, bit_depth=10), "videotoolbox")
 
 
 def test_build_encode_args_videotoolbox_h264():

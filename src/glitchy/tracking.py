@@ -10,6 +10,7 @@ class Track:
     id: int
     bbox: BBox
     missed: int = 0
+    det: BBox | None = None  # raw detection matched this frame, None when missed
 
 
 def iou(a: BBox, b: BBox) -> float:
@@ -51,16 +52,18 @@ class Tracker:
                 self.alpha * n + (1 - self.alpha) * o for n, o in zip(dets[di].bbox, track.bbox)
             )
             track.missed = 0
+            track.det = dets[di].bbox
             matched_tracks.add(ti)
             matched_dets.add(di)
 
         for ti, track in enumerate(self._tracks):
             if ti not in matched_tracks:
                 track.missed += 1
+                track.det = None
         self._tracks = [t for t in self._tracks if t.missed <= self.max_missed]
 
         for di, d in enumerate(dets):
             if di not in matched_dets:
-                self._tracks.append(Track(id=self._next_id, bbox=d.bbox))
+                self._tracks.append(Track(id=self._next_id, bbox=d.bbox, det=d.bbox))
                 self._next_id += 1
         return list(self._tracks)

@@ -36,9 +36,11 @@ def mosaic(roi: np.ndarray, block: int, offset: tuple[int, int]) -> np.ndarray:
     """
     h, w = roi.shape[:2]
     ox, oy = offset
-    cols, rows = math.ceil((w + ox) / block), math.ceil((h + oy) / block)
-    padded = np.full((rows * block, cols * block, roi.shape[2]), np.nan, dtype=np.float32)
-    padded[oy : oy + h, ox : ox + w] = roi
-    means = np.nanmean(padded.reshape(rows, block, cols, block, -1), axis=(1, 3))
-    big = np.repeat(np.repeat(means, block, axis=0), block, axis=1)[oy : oy + h, ox : ox + w]
-    return np.rint(big).astype(roi.dtype)
+    ys = np.arange(-oy, h, block)
+    xs = np.arange(-ox, w, block)
+    ys[0], xs[0] = 0, 0
+    sums = np.add.reduceat(np.add.reduceat(roi, ys, axis=0, dtype=np.float64), xs, axis=1)
+    heights, widths = np.diff(np.append(ys, h)), np.diff(np.append(xs, w))
+    means = sums / (heights[:, None, None] * widths[None, :, None])
+    big = np.repeat(np.repeat(np.rint(means).astype(roi.dtype), heights, axis=0), widths, axis=1)
+    return big

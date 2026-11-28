@@ -2,7 +2,15 @@ import cv2
 import numpy as np
 import pytest
 
-from glitchy.coverage import FULL_FRAME_SECONDS, build_plan, detect_any, grow, rotated_back
+from glitchy.coverage import (
+    EDGE_FILL_SECONDS,
+    END_FILL_SECONDS,
+    FULL_FRAME_SECONDS,
+    build_plan,
+    detect_any,
+    grow,
+    rotated_back,
+)
 from glitchy.detect import Detection
 
 BOX = (0.3, 0.2, 0.2, 0.25)
@@ -98,6 +106,66 @@ def test_plan_long_gap_grows_to_full_frame():
     assert any(b.bbox == pytest.approx((0.0, 0.0, 1.0, 1.0)) for b in middle)
 
 
+A_BOX = (0.05, 0.3, 0.15, 0.2)
+B_BOX = (0.6, 0.3, 0.15, 0.2)
+
+
+def covers(boxes, bbox) -> bool:
+    x, y, w, h = bbox
+    return any(
+        b.bbox[0] <= x + 1e-9 and b.bbox[1] <= y + 1e-9
+        and b.bbox[0] + b.bbox[2] >= x + w - 1e-9 and b.bbox[1] + b.bbox[3] >= y + h - 1e-9
+        for b in boxes
+    )
+
+
+def test_face_lost_while_another_stays_visible_is_bridged():
+    fps = 30
+    per_frame = [[det(A_BOX)] + ([det(B_BOX)] if i < 10 or i >= 40 else []) for i in range(60)]
+    plan = build_plan(per_frame, fps=fps)
+    assert all(covers(plan.frames[i], B_BOX) for i in range(60))
+
+
+def test_bridged_face_keeps_one_track_id():
+    per_frame = [[det(A_BOX)] + ([det(B_BOX)] if i < 10 or i >= 40 else []) for i in range(60)]
+    plan = build_plan(per_frame, fps=30)
+    ids_on_b = {b.track for i in (0, 25, 59) for b in plan.frames[i] if covers([b], B_BOX)}
+    assert len(ids_on_b) == 1
+
+
+def test_lost_face_is_covered_for_a_while_not_forever():
+    fps = 30
+    per_frame = [[det(A_BOX)] + ([det(B_BOX)] if i < 10 else []) for i in range(200)]
+    plan = build_plan(per_frame, fps=fps)
+    assert covers(plan.frames[10 + int(fps * END_FILL_SECONDS) - 1], B_BOX)
+    assert len(plan.frames[199]) == 1 and covers(plan.frames[199], A_BOX)
+    assert plan.frames[199][0].bbox[2] < 0.5
+
+
+def test_face_leaving_at_the_edge_is_covered_only_briefly():
+    fps = 30
+    edge = (0.9, 0.3, 0.1, 0.2)
+    per_frame = [[det(A_BOX)] + ([det(edge)] if i < 10 else []) for i in range(60)]
+    plan = build_plan(per_frame, fps=fps)
+    assert covers(plan.frames[10], edge)
+    assert len(plan.frames[10 + int(fps * EDGE_FILL_SECONDS) + 1]) == 1
+
+
+def test_detected_frames_cover_the_raw_detection_of_a_moving_face():
+    per_frame = [[det((0.05 + 0.03 * i, 0.3, 0.1, 0.15))] for i in range(20)]
+    plan = build_plan(per_frame, fps=30)
+    for i in range(20):
+        assert covers(plan.frames[i], per_frame[i][0].bbox)
+
+
+def test_briefly_missed_frames_grow_from_both_detections():
+    per_frame = [[det((0.1, 0.3, 0.1, 0.15))]] * 5 + [[]] * 3 + [[det((0.3, 0.3, 0.1, 0.15))]] * 5
+    plan = build_plan(per_frame, fps=30)
+    middle = plan.frames[6]
+    assert len(middle) == 1  # one box per face, not one per neighbour
+    assert covers(middle, (0.1, 0.3, 0.3, 0.15))
+
+
 def test_plan_without_detections_is_empty():
     plan = build_plan([[]] * 10, fps=30)
     assert not plan.has_faces
@@ -105,7 +173,7 @@ def test_plan_without_detections_is_empty():
 
 
 def test_plan_stats():
-    plan = build_plan([[]] * 2 + [[det()]] * 3 + [[]] * 10, fps=30)
+    plan = build_plan([[]] * 2 + [[det()]] * 3 + [[]] * 100, fps=30)
     assert plan.detected == 3
-    assert plan.detected + plan.held + plan.filled == 15
-    assert plan.filled >= 2
+    assert plan.detected + plan.held + plan.filled == 105
+    assert plan.held >= 2 and plan.filled > 0

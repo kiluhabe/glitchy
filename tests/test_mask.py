@@ -42,3 +42,16 @@ def test_mosaic_offset_aligns_grid_to_region_origin():
     assert (out[:4, 0] == out[0, 0]).all()
     assert not (out[0, 0] == out[0, 1]).all()
     assert (out[:4, 1:5] == out[0, 1]).all()
+
+
+def test_mosaic_matches_reference_on_odd_sizes_and_offsets():
+    rng = np.random.default_rng(1)
+    roi = rng.integers(0, 255, (23, 37, 3), dtype=np.uint8)
+    block, (ox, oy) = 6, (4, 1)
+    out = mosaic(roi, block=block, offset=(ox, oy))
+    ys = (np.arange(23) + oy) // block
+    xs = (np.arange(37) + ox) // block
+    for gy in np.unique(ys):
+        for gx in np.unique(xs):
+            cell = roi[ys == gy][:, xs == gx]
+            assert np.allclose(out[ys == gy][:, xs == gx], cell.reshape(-1, 3).mean(0), atol=0.51)
