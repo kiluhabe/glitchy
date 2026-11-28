@@ -74,3 +74,9 @@ def test_cli_rejects_bad_args(tmp_path, extra):
 def test_cli_rejects_missing_input(tmp_path, capsys):
     assert exit_code([str(tmp_path / "nope.mp4"), "--effect", "displace"]) == 2
     assert "nope.mp4" in capsys.readouterr().err
+
+
+def test_effect_defaults_to_block():
+    from glitchy.cli import build_parser
+
+    assert build_parser().parse_args(["clip.mov"]).effect == "block"

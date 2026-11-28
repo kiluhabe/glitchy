@@ -34,8 +34,8 @@ def _dtype(info: VideoInfo) -> type:
     return np.uint16 if info.bit_depth > 8 else np.uint8
 
 
-def _scale_filter(info: VideoInfo, direction: str) -> str:
-    opts = []
+def _scale_filter(info: VideoInfo, direction: str, size: tuple[int, int] | None = None) -> str:
+    opts = [f"w={size[0]}", f"h={size[1]}"] if size else []
     matrix = _SWS_MATRIX.get(info.color_space or "")
     if matrix:
         opts.append(f"{direction}_color_matrix={matrix}")
@@ -80,13 +80,20 @@ class _StderrTail:
         return "\n".join(self.lines)
 
 
-def build_decode_args(path: Path, info: VideoInfo) -> list[str]:
+def thumbnail_size(info: VideoInfo, long_side: int) -> tuple[int, int]:
+    scale = min(1.0, long_side / max(info.width, info.height))
+    return round(info.width * scale / 2) * 2, round(info.height * scale / 2) * 2
+
+
+def build_decode_args(path: Path, info: VideoInfo, size: tuple[int, int] | None = None) -> list[str]:
+    """Frames at full depth, or 8-bit frames scaled to `size` for detection."""
+    pix_fmt = "rgb24" if size else _raw_pix_fmt(info)
     return [
         "ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
         "-map", "0:v:0", "-an", "-sn", "-dn",
-        "-vf", _scale_filter(info, "in"),
+        "-vf", _scale_filter(info, "in", size),
         "-fps_mode", "cfr", "-r", str(info.fps),
-        "-f", "rawvideo", "-pix_fmt", _raw_pix_fmt(info), "-",
+        "-f", "rawvideo", "-pix_fmt", pix_fmt, "-",
     ]
 
 
@@ -148,13 +155,14 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "sof
 
 
 class Decoder:
-    def __init__(self, path: Path, info: VideoInfo):
-        self._info = info
-        self._frame_bytes = info.width * info.height * 3 * np.dtype(_dtype(info)).itemsize
+    def __init__(self, path: Path, info: VideoInfo, size: tuple[int, int] | None = None):
+        self._size = size or (info.width, info.height)
+        self._dtype = np.uint8 if size else _dtype(info)
+        self._frame_bytes = self._size[0] * self._size[1] * 3 * np.dtype(self._dtype).itemsize
         # Unbuffered + readinto: a buffered read() of a 50 MB 4K frame copies it
         # through 64 KB pipe chunks twice and halves throughput on macOS.
         self._proc = subprocess.Popen(
-            build_decode_args(path, info), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+            build_decode_args(path, info, size), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
         self._stderr = _StderrTail(self._proc.stderr)
 
@@ -178,10 +186,9 @@ class Decoder:
         return buf
 
     def __iter__(self) -> Iterator[np.ndarray]:
-        shape = (self._info.height, self._info.width, 3)
-        dtype = _dtype(self._info)
+        shape = (self._size[1], self._size[0], 3)
         while (buf := self._read_frame()) is not None:
-            yield np.frombuffer(buf, dtype=dtype).reshape(shape)
+            yield np.frombuffer(buf, dtype=self._dtype).reshape(shape)
         if self._proc.wait() != 0:
             raise RuntimeFailure(f"ffmpeg decode failed:\n{self._stderr.text()}")
 

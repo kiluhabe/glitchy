@@ -6,8 +6,14 @@ from glitchy.names import EFFECT_NAMES, MOTION_NAMES  # noqa: F401  (re-exported
 JITTER_RATIO = 0.3
 
 # key -> (value at intensity 0, value at intensity 1). Every range rises with
-# intensity, and the strength_key at 0 makes the effect an identity.
+# intensity, and at 0 every effect is an identity: the mosaic underneath is
+# what anonymises, the effect only styles it.
 _RANGES: dict[str, dict[str, tuple[float, float]]] = {
+    "block": {
+        "shift": (0.0, 0.5),  # RGB split, as a fraction of the block size
+        "tint": (0.0, 0.2),  # probability that a block is colour-tinted
+        "rows": (0.0, 0.4),  # probability that a row of blocks is shifted
+    },
     "pixelsort": {
         "band": (0.0, 0.8),  # width of the sorted luma band, centered on mid-grey
         "max_run": (0.05, 1.0),  # longest sorted run, as a fraction of ROI width
@@ -18,7 +24,7 @@ _RANGES: dict[str, dict[str, tuple[float, float]]] = {
         "bands": (0.0, 0.5),  # probability that a scanline band is shifted
     },
 }
-_STRENGTH_KEY = {"pixelsort": "band", "displace": "amp"}
+_STRENGTH_KEY = {"block": "tint", "pixelsort": "band", "displace": "amp"}
 
 
 

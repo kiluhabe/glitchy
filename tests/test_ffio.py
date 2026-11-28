@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from glitchy.errors import RuntimeFailure
-from glitchy.ffio import Decoder, Encoder, build_encode_args
+from glitchy.ffio import Decoder, Encoder, build_encode_args, thumbnail_size
 from glitchy.probe import VideoInfo, probe
 
 HLG = VideoInfo(
@@ -97,6 +97,21 @@ def test_decode_rotated(make_video):
     src = make_video("rot.mov", codec="hevc", bit_depth=10, hlg=True, rotate=90)
     frames = decode_all(src)
     assert frames[0].shape == (320, 240, 3)
+
+
+def test_thumbnail_size_caps_long_side_and_keeps_even():
+    assert thumbnail_size(HLG, 1280) == (720, 1280)
+    assert thumbnail_size(replace(HLG, width=3840, height=2160), 1280) == (1280, 720)
+    assert all(v % 2 == 0 for v in thumbnail_size(replace(HLG, width=321, height=241), 1280))
+
+
+@pytest.mark.slow
+def test_decode_thumbnail_is_8bit_and_scaled(make_video):
+    src = make_video("hlg.mov", codec="hevc", bit_depth=10, hlg=True)
+    with Decoder(src, probe(src), size=(160, 120)) as dec:
+        frames = list(dec)
+    assert abs(len(frames) - 60) <= 1
+    assert frames[0].dtype == np.uint8 and frames[0].shape == (120, 160, 3)
 
 
 def passthrough(src: Path, dst: Path, encoder: str = "software") -> None:

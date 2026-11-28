@@ -33,9 +33,26 @@ def nobody():
     return lambda: FixedDetector([])
 
 
-def options(src: Path, dst: Path, effect="pixelsort", seed=1) -> Options:
+class LateFace:
+    """Finds the face only from the n-th upright frame on, never in rotated retries."""
+
+    def __init__(self, first: int):
+        self.first, self.upright_calls = first, 0
+
+    def detect(self, frame_rgb8):
+        h, w = frame_rgb8.shape[:2]
+        if h > w:
+            return []
+        self.upright_calls += 1
+        return [Detection(bbox=BOX, score=0.9)] if self.upright_calls > self.first else []
+
+    def close(self):
+        pass
+
+
+def options(src: Path, dst: Path, effect="pixelsort", seed=1, intensity=1.0) -> Options:
     return Options(
-        input=src, output=dst, effect=effect, intensity=1.0, target="face", max_faces=3,
+        input=src, output=dst, effect=effect, intensity=intensity, target="face", max_faces=3,
         motion="jitter", detector=DetectorSpec("yunet", Path("unused")), seed=seed, force=False,
     )
 
@@ -50,18 +67,39 @@ def psnr(a, b) -> float:
     return 99.0 if mse == 0 else 10 * np.log10(255.0**2 / mse)
 
 
-@pytest.mark.parametrize("effect", ["pixelsort", "displace"])
+@pytest.mark.parametrize("effect", ["block", "pixelsort", "displace"])
 def test_effect_applied_only_in_roi(make_video, tmp_path, effect):
     src = make_video("in.mp4")
     dst = tmp_path / "out.mp4"
     run(options(src, dst, effect), probe(src), detector_factory=face())
     a, b = frames(src), frames(dst)
     assert abs(len(a) - len(b)) <= 1
-    # 320x240 frame; bbox 96..224 x 72..168, margin widens it to about 70..250 x 53..187
+    # 320x240 frame; bbox 96..224 x 72..168, scaled 1.4x to about 70..250 x 53..187
     inside = [psnr(fa[90:150, 120:200], fb[90:150, 120:200]) for fa, fb in zip(a, b)]
     outside = [psnr(fa[:, :60], fb[:, :60]) for fa, fb in zip(a, b)]
     assert np.mean(outside) > 34
     assert np.mean(inside) < np.mean(outside) - 6
+
+
+def inside_psnr(a, b, i):
+    return psnr(a[i][90:150, 120:200], b[i][90:150, 120:200])
+
+
+def test_intensity_zero_still_anonymises(make_video, tmp_path):
+    src = make_video("in.mp4")
+    dst = tmp_path / "out.mp4"
+    run(options(src, dst, "block", intensity=0.0), probe(src), detector_factory=face())
+    a, b = frames(src), frames(dst)
+    assert np.mean([inside_psnr(a, b, i) for i in range(len(b))]) < 25
+
+
+def test_frames_before_first_detection_are_covered(make_video, tmp_path):
+    src = make_video("in.mp4")
+    dst = tmp_path / "out.mp4"
+    run(options(src, dst, "block", intensity=0.0), probe(src), detector_factory=lambda: LateFace(20))
+    a, b = frames(src), frames(dst)
+    assert inside_psnr(a, b, 0) < 25
+    assert inside_psnr(a, b, 10) < 25
 
 
 def test_no_face_errors(make_video, tmp_path):

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from glitchy.effects import EFFECTS, displace, pixelsort
+from glitchy.effects import EFFECTS, displace
 from glitchy.effects.params import base_params
 
 
@@ -9,8 +9,16 @@ def rng():
     return np.random.default_rng(0)
 
 
-def test_effects_registry():
-    assert EFFECTS == {"pixelsort": pixelsort.apply, "displace": displace.apply}
+def test_effects_registry_matches_names():
+    from glitchy.names import EFFECT_NAMES
+
+    assert tuple(EFFECTS) == EFFECT_NAMES
+
+
+def test_registered_effects_take_the_block_size():
+    roi = rng().integers(0, 255, (20, 30, 3)).astype(np.uint8)
+    for name, effect in EFFECTS.items():
+        assert effect(roi, base_params(name, 0.5), rng(), 5).shape == roi.shape
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])

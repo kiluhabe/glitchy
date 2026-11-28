@@ -5,20 +5,23 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 import numpy as np
 
-from glitchy.detect import DETECTORS, DetectorSpec, FaceDetector, select_top
+from glitchy.coverage import Box, Plan, build_plan, detect_any
+from glitchy.detect import DETECTORS, DetectorSpec, FaceDetector
 from glitchy.effects import EFFECTS
 from glitchy.effects.params import base_params
 from glitchy.errors import RuntimeFailure, UsageError
-from glitchy.ffio import Decoder, Encoder
-from glitchy.mask import feather_mask
+from glitchy.ffio import Decoder, Encoder, thumbnail_size
+from glitchy.mask import block_region, mosaic
 from glitchy.motion import MOTIONS
 from glitchy.probe import VideoInfo
-from glitchy.tracking import Track, Tracker
 
 DETECT_LONG_SIDE = 1280
+# mosaic blocks across the scaled face box at intensity 0 and 1; recognition of
+# familiar faces collapses below about 8-10 samples across, 6 leaves a margin
+MOSAIC_CELLS = (6, 4)
+REGION_SCALE = 1.4
 
 
 @dataclass(frozen=True)
@@ -54,17 +57,9 @@ def _tmp_path(dst: Path) -> Path:
     return dst.with_name(f".{dst.stem}.glitchy-tmp{dst.suffix}")
 
 
-def _detection_frame(frame: np.ndarray) -> np.ndarray:
-    small = (frame >> 8).astype(np.uint8) if frame.dtype == np.uint16 else frame
-    h, w = small.shape[:2]
-    scale = DETECT_LONG_SIDE / max(h, w)
-    if scale < 1:
-        small = cv2.resize(small, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
-    return small
-
-
 class _Progress:
-    def __init__(self, total: int):
+    def __init__(self, label: str, total: int):
+        self.label = label
         self.total = max(total, 1)
         self.start = self.last = time.monotonic()
 
@@ -76,16 +71,18 @@ class _Progress:
         fps = n / max(now - self.start, 1e-6)
         pct = min(100, n * 100 // self.total)
         end = "\n" if final else ""
-        print(f"\rframe {n}/{self.total} ({pct}%) {fps:.1f} fps", end=end, file=sys.stderr, flush=True)
+        print(f"\r{self.label} {n}/{self.total} ({pct}%) {fps:.1f} fps", end=end, file=sys.stderr, flush=True)
 
 
 class _Glitcher:
-    """Per-track jitter state and ROI compositing for one frame at a time."""
+    """Mosaics every planned box, then styles the mosaic with the chosen effect."""
 
     def __init__(self, opts: Options):
         self._effect = EFFECTS[opts.effect]
         self._base = base_params(opts.effect, opts.intensity)
         self._motion = MOTIONS[opts.motion]
+        lo, hi = MOSAIC_CELLS
+        self._cells = round(lo + (hi - lo) * opts.intensity)
         self._seed = opts.seed
         self._state: dict[int, tuple] = {}
 
@@ -96,23 +93,31 @@ class _Glitcher:
             self._state[track_id] = (self._motion(rng), rng)
         return self._state[track_id]
 
-    def apply(self, frame: np.ndarray, tracks: list[Track]) -> np.ndarray:
-        out = frame.copy()
+    def apply(self, frame: np.ndarray, boxes: list[Box]) -> np.ndarray:
+        """Edit frame in place: hard edges, so no original pixel survives inside a region."""
         h, w = frame.shape[:2]
-        top = np.iinfo(frame.dtype).max
-        for track in tracks:
-            bx, by, bw, bh = track.bbox
+        for box in boxes:
+            bx, by, bw, bh = box.bbox
             bbox_px = (round(bx * w), round(by * h), round(bw * w), round(bh * h))
-            (x, y, rw, rh), alpha = feather_mask(bbox_px, (w, h))
+            (x, y, rw, rh), block, offset = block_region(bbox_px, (w, h), self._cells, REGION_SCALE)
             if rw == 0 or rh == 0:
                 continue
-            motion, rng = self._track_state(track.id)
-            roi = out[y : y + rh, x : x + rw]
-            fx = self._effect(roi, motion.frame_params(self._base), rng)
-            a = alpha[..., None]
-            blended = roi.astype(np.float32) * (1 - a) + fx.astype(np.float32) * a
-            out[y : y + rh, x : x + rw] = np.clip(np.rint(blended), 0, top).astype(frame.dtype)
-        return out
+            motion, rng = self._track_state(box.track)
+            roi = frame[y : y + rh, x : x + rw]
+            params = motion.frame_params(self._base)
+            frame[y : y + rh, x : x + rw] = self._effect(mosaic(roi, block, offset), params, rng, block)
+        return frame
+
+
+def _scan(opts: Options, info: VideoInfo, detector: FaceDetector) -> Plan:
+    per_frame = []
+    progress = _Progress("detect", info.frame_count)
+    with Decoder(opts.input, info, thumbnail_size(info, DETECT_LONG_SIDE)) as decoder:
+        for thumb in decoder:
+            per_frame.append(detect_any(detector, thumb, opts.max_faces))
+            progress.update(len(per_frame))
+    progress.update(len(per_frame), final=True)
+    return build_plan(per_frame, float(info.fps))
 
 
 def run(
@@ -122,29 +127,33 @@ def run(
 ) -> None:
     entry = DETECTORS[opts.detector.name]
     detector = detector_factory() if detector_factory else entry.factory(opts.detector.model)
-    tracker = Tracker()
+    try:
+        plan = _scan(opts, info, detector)
+    finally:
+        detector.close()
+    if not plan.has_faces:
+        raise RuntimeFailure("no face was detected anywhere in the video")
+    total = len(plan.frames)
+    print(
+        f"faces: detected in {plan.detected}/{total} frames, held {plan.held}, "
+        f"filled from nearby frames {plan.filled}",
+        file=sys.stderr,
+    )
+
     glitcher = _Glitcher(opts)
-    progress = _Progress(info.frame_count)
+    progress = _Progress("render", total)
     tmp = _tmp_path(opts.output)
     encoder = Encoder(opts.input, tmp, info, opts.encoder)
-    faces_seen = False
     n = 0
     try:
         with Decoder(opts.input, info) as decoder:
             for frame in decoder:
-                dets = select_top(detector.detect(_detection_frame(frame)), opts.max_faces)
-                faces_seen = faces_seen or bool(dets)
-                tracks = sorted(tracker.update(dets), key=lambda t: t.missed)[: opts.max_faces]
-                encoder.write(glitcher.apply(frame, tracks))
+                encoder.write(glitcher.apply(frame, plan.frames[min(n, total - 1)]))
                 n += 1
                 progress.update(n)
         progress.update(n, final=True)
-        if not faces_seen:
-            raise RuntimeFailure("no face was detected anywhere in the video")
         encoder.close()
         os.replace(tmp, opts.output)
     except BaseException:
         encoder.abort()
         raise
-    finally:
-        detector.close()

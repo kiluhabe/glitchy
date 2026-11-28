@@ -2,12 +2,14 @@ from collections.abc import Callable
 
 import numpy as np
 
-from glitchy.effects import displace, pixelsort
+from glitchy.effects import block, displace, pixelsort
 from glitchy.effects.params import FrameParams
 
-Effect = Callable[[np.ndarray, FrameParams, np.random.Generator], np.ndarray]
+# (mosaicked roi, params, rng, block size in px) -> glitched roi
+Effect = Callable[[np.ndarray, FrameParams, np.random.Generator, int], np.ndarray]
 
 EFFECTS: dict[str, Effect] = {
-    "pixelsort": pixelsort.apply,
-    "displace": displace.apply,
+    "block": block.apply,
+    "pixelsort": lambda roi, params, rng, _block: pixelsort.apply(roi, params, rng),
+    "displace": lambda roi, params, rng, _block: displace.apply(roi, params, rng),
 }

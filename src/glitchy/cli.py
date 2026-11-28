@@ -13,8 +13,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("input", type=Path, help="input video (.mov / .mp4, HEVC or H.264)")
     parser.add_argument("-o", "--output", type=Path, help="default: <input>_glitched.<ext>")
-    parser.add_argument("--effect", required=True, choices=EFFECT_NAMES)
-    parser.add_argument("--intensity", type=float, default=0.5, help="0.0-1.0 (default 0.5)")
+    parser.add_argument(
+        "--effect",
+        choices=EFFECT_NAMES,
+        default="block",
+        help="style drawn over the mosaic that anonymises every face (default block)",
+    )
+    parser.add_argument(
+        "--intensity", type=float, default=0.5,
+        help="0.0-1.0 (default 0.5); 0 is a plain mosaic, higher is coarser and more glitched",
+    )
     parser.add_argument("--target", choices=TARGET_NAMES, default="face")
     parser.add_argument("--max-faces", type=int, default=3, help="default 3")
     parser.add_argument("--motion", choices=MOTION_NAMES, default="jitter")
