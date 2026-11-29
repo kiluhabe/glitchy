@@ -19,7 +19,18 @@ iPhone で撮った動画から顔を検出し、モザイクとグリッチ効�
 uv sync
 ```
 
-顔検出のモデルは `models/` に同梱しています。
+顔検出のモデルは同梱していないので、`models/` にダウンロードしてください。`yunet` を使わないなら 2 つ目は不要です。
+
+```sh
+mkdir -p models
+curl -L -o models/blaze_face_short_range.tflite \
+  https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite
+curl -L -o models/face_detection_yunet_2023mar.onnx \
+  https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+```
+
+- BlazeFace（`mediapipe`、既定）: [MediaPipe Face Detector](https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector)、Apache License 2.0
+- YuNet（`yunet`）: [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)、MIT License
 
 ## 使い方
 

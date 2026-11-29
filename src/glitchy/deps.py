@@ -43,7 +43,7 @@ def check_dependencies(spec: DetectorSpec, encoder: str = "software") -> None:
                 missing.append(f"ffmpeg encoder '{name}' (install an ffmpeg built with it)")
 
     if not spec.model.is_file():
-        missing.append(f"model file for detector '{spec.name}': {spec.model}")
+        missing.append(f"model file for detector '{spec.name}': {spec.model} (download it: see README)")
 
     if missing:
         lines = "\n".join(f"  - {m}" for m in missing)
