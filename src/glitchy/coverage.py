@@ -3,7 +3,6 @@
 Knowing the whole video before rendering lets frames before the first
 detection, and gaps where the detector lost the face, be covered too.
 """
-from bisect import bisect_left
 from dataclasses import dataclass
 
 import cv2
@@ -18,11 +17,9 @@ FULL_FRAME_SECONDS = 3.0
 # face, and the gap is covered
 LINK_SECONDS = 3.0
 # how long a face keeps being covered before it is first / after it is last
-# seen: it may be undetected (turned away) rather than gone. A face whose box
-# touches the frame edge most likely entered or left the picture.
-END_FILL_SECONDS = 1.0
-EDGE_FILL_SECONDS = 0.3
-_EDGE = 0.02
+# seen: it may be undetected (turning, blurred) rather than gone. Longer would
+# also cover frames where nobody is in the picture yet.
+FILL_SECONDS = 0.3
 _LINK_RADIUS = 3.0  # centre distance, in face sizes
 
 _RETRIES = ((90, cv2.ROTATE_90_CLOCKWISE), (270, cv2.ROTATE_90_COUNTERCLOCKWISE))
@@ -39,7 +36,6 @@ class Plan:
     frames: list[list[Box]]
     detected: int  # frames with a detection
     held: int  # frames covered by a track the detector briefly lost
-    filled: int  # frames covered from the nearest known face
 
     @property
     def has_faces(self) -> bool:
@@ -80,11 +76,6 @@ def union(a: BBox, b: BBox) -> BBox:
     return (x0, y0, x1 - x0, y1 - y0)
 
 
-def _touches_edge(b: BBox) -> bool:
-    x, y, w, h = b
-    return x <= _EDGE or y <= _EDGE or x + w >= 1 - _EDGE or y + h >= 1 - _EDGE
-
-
 def _near(a: BBox, b: BBox) -> bool:
     dx = (a[0] + a[2] / 2) - (b[0] + b[2] / 2)
     dy = (a[1] + a[3] / 2) - (b[1] + b[3] / 2)
@@ -123,10 +114,6 @@ def _chains(obs: dict[int, list[tuple[int, BBox]]], fps: float) -> list[tuple[in
 
 def build_plan(per_frame: list[list[Detection]], fps: float) -> Plan:
     n = len(per_frame)
-    detected_frames = [i for i, dets in enumerate(per_frame) if dets]
-    if not detected_frames:
-        return Plan([[] for _ in range(n)], 0, 0, 0)
-
     full_after = max(1.0, fps * FULL_FRAME_SECONDS)
     boxes: list[dict[int, BBox]] = [{} for _ in range(n)]
 
@@ -144,27 +131,13 @@ def build_plan(per_frame: list[list[Detection]], fps: float) -> Plan:
             for f in range(f0 + 1, f1):
                 put(f, chain, union(grown(b0, f - f0), grown(b1, f1 - f)))
         (first_f, first_box), (last_f, last_box) = ob[0], ob[-1]
-        before = round(fps * (EDGE_FILL_SECONDS if _touches_edge(first_box) else END_FILL_SECONDS))
-        after = round(fps * (EDGE_FILL_SECONDS if _touches_edge(last_box) else END_FILL_SECONDS))
-        for f in range(max(0, first_f - before), first_f):
+        fill = round(fps * FILL_SECONDS)
+        for f in range(max(0, first_f - fill), first_f):
             put(f, chain, grown(first_box, first_f - f))
-        for f in range(last_f + 1, min(n, last_f + after + 1)):
+        for f in range(last_f + 1, min(n, last_f + fill + 1)):
             put(f, chain, grown(last_box, f - last_f))
 
-    # Frames with no face at all: the detector missed everyone, so cover from
-    # the nearest sighting, growing to the whole frame (fail closed).
+    detected = sum(1 for dets in per_frame if dets)
     held = sum(1 for i in range(n) if boxes[i] and not per_frame[i])
-    filled = 0
-    frames: list[list[Box]] = []
-    for i in range(n):
-        if not boxes[i]:
-            filled += 1
-            k = bisect_left(detected_frames, i)
-            near = [detected_frames[j] for j in (k - 1, k) if 0 <= j < len(detected_frames)]
-            j = min(near, key=lambda j: abs(i - j))
-            cover = None
-            for chain, box in boxes[j].items():
-                cover = box if cover is None else union(cover, box)
-            boxes[i][next(iter(boxes[j]))] = grown(cover, abs(i - j))
-        frames.append([Box(chain, box) for chain, box in boxes[i].items()])
-    return Plan(frames, len(detected_frames), held, filled)
+    frames = [[Box(chain, box) for chain, box in b.items()] for b in boxes]
+    return Plan(frames, detected, held)

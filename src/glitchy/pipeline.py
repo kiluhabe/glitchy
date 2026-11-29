@@ -136,8 +136,7 @@ def run(
         raise RuntimeFailure("no face was detected anywhere in the video")
     total = len(plan.frames)
     print(
-        f"faces: detected in {plan.detected}/{total} frames, held {plan.held}, "
-        f"filled from nearby frames {plan.filled}",
+        f"faces: detected in {plan.detected}/{total} frames, held {plan.held}",
         file=sys.stderr,
     )
 

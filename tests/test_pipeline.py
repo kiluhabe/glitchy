@@ -93,13 +93,13 @@ def test_intensity_zero_still_anonymises(make_video, tmp_path):
     assert np.mean([inside_psnr(a, b, i) for i in range(len(b))]) < 25
 
 
-def test_frames_before_first_detection_are_covered(make_video, tmp_path):
+def test_only_frames_shortly_before_first_detection_are_covered(make_video, tmp_path):
     src = make_video("in.mp4")
     dst = tmp_path / "out.mp4"
     run(options(src, dst, "block", intensity=0.0), probe(src), detector_factory=lambda: LateFace(20))
     a, b = frames(src), frames(dst)
-    assert inside_psnr(a, b, 0) < 25
-    assert inside_psnr(a, b, 10) < 25
+    assert inside_psnr(a, b, 0) > 40
+    assert inside_psnr(a, b, 15) < 25
 
 
 def test_no_face_errors(make_video, tmp_path):

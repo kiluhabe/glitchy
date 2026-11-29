@@ -3,9 +3,8 @@ import numpy as np
 import pytest
 
 from glitchy.coverage import (
-    EDGE_FILL_SECONDS,
-    END_FILL_SECONDS,
-    FULL_FRAME_SECONDS,
+    FILL_SECONDS,
+    LINK_SECONDS,
     build_plan,
     detect_any,
     grow,
@@ -93,17 +92,26 @@ def test_plan_backfills_frames_before_first_detection():
     assert first.bbox[2] > BOX[2]  # grown by its distance to the detection
 
 
-def test_plan_holds_after_last_detection():
-    plan = build_plan([[det()]] * 3 + [[]] * 20, fps=30)
-    assert all(plan.frames[i] for i in range(23))
+def test_frames_long_before_first_detection_are_left_alone():
+    fps = 30
+    lead = int(fps * FILL_SECONDS) + 10
+    plan = build_plan([[]] * lead + [[det()]] * 5, fps=fps)
+    assert plan.frames[0] == []
+    assert plan.frames[lead - int(fps * FILL_SECONDS)]
 
 
-def test_plan_long_gap_grows_to_full_frame():
+def test_plan_holds_briefly_after_last_detection():
+    fps = 30
+    plan = build_plan([[det()]] * 3 + [[]] * 20, fps=fps)
+    assert all(plan.frames[i] for i in range(3 + int(fps * FILL_SECONDS)))
+    assert plan.frames[22] == []
+
+
+def test_gap_longer_than_link_is_not_covered_in_the_middle():
     fps = 10
-    gap = int(fps * FULL_FRAME_SECONDS * 2) + 1
+    gap = int(fps * LINK_SECONDS * 2) + 1
     plan = build_plan([[det()]] + [[]] * gap + [[det()]], fps=fps)
-    middle = plan.frames[1 + gap // 2]
-    assert any(b.bbox == pytest.approx((0.0, 0.0, 1.0, 1.0)) for b in middle)
+    assert plan.frames[1 + gap // 2] == []
 
 
 A_BOX = (0.05, 0.3, 0.15, 0.2)
@@ -137,18 +145,9 @@ def test_lost_face_is_covered_for_a_while_not_forever():
     fps = 30
     per_frame = [[det(A_BOX)] + ([det(B_BOX)] if i < 10 else []) for i in range(200)]
     plan = build_plan(per_frame, fps=fps)
-    assert covers(plan.frames[10 + int(fps * END_FILL_SECONDS) - 1], B_BOX)
+    assert covers(plan.frames[10 + int(fps * FILL_SECONDS) - 1], B_BOX)
     assert len(plan.frames[199]) == 1 and covers(plan.frames[199], A_BOX)
     assert plan.frames[199][0].bbox[2] < 0.5
-
-
-def test_face_leaving_at_the_edge_is_covered_only_briefly():
-    fps = 30
-    edge = (0.9, 0.3, 0.1, 0.2)
-    per_frame = [[det(A_BOX)] + ([det(edge)] if i < 10 else []) for i in range(60)]
-    plan = build_plan(per_frame, fps=fps)
-    assert covers(plan.frames[10], edge)
-    assert len(plan.frames[10 + int(fps * EDGE_FILL_SECONDS) + 1]) == 1
 
 
 def test_detected_frames_cover_the_raw_detection_of_a_moving_face():
@@ -175,5 +174,5 @@ def test_plan_without_detections_is_empty():
 def test_plan_stats():
     plan = build_plan([[]] * 2 + [[det()]] * 3 + [[]] * 100, fps=30)
     assert plan.detected == 3
-    assert plan.detected + plan.held + plan.filled == 105
-    assert plan.held >= 2 and plan.filled > 0
+    assert plan.held == 2 + int(30 * FILL_SECONDS)
+    assert sum(1 for f in plan.frames if f) == plan.detected + plan.held
