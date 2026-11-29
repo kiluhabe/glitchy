@@ -10,6 +10,7 @@ import pytest
 from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.ffio import Decoder, Encoder, build_encode_args, thumbnail_size
 from glitchy.probe import VideoInfo, probe
+from glitchy.yuv import Yuv420
 
 HLG = VideoInfo(
     codec="hevc", width=1080, height=1920, fps=Fraction(30), frame_count=60, bit_depth=10,
@@ -32,15 +33,17 @@ def test_build_encode_args_hevc_hlg():
                  "-color_primaries bt2020", "-colorspace bt2020nc", "-tag:v hvc1",
                  "-c:a copy", "-map 1:1", "-crf 18", "-map_metadata 1",
                  "-movflags use_metadata_tags", "transfer=arib-std-b67", "-f mov",
-                 "-s 1080x1920", "-pix_fmt rgb48le"]:
+                 "-f rawvideo -pix_fmt yuv420p10le -s 1080x1920"]:
         assert part in args, part
+    # frames go through as the source's own YUV: no RGB, no matrix conversion
+    assert "rgb48le" not in args and "scale=" not in args
 
 
 def test_build_encode_args_h264():
     args = joined(build_encode_args(Path("in.mp4"), Path("out.mp4"), H264))
     assert "-c:v libx264" in args
     assert "-pix_fmt yuv420p " in args
-    assert "-pix_fmt rgb24" in args
+    assert "-f rawvideo -pix_fmt yuv420p -s" in args
     assert "hvc1" not in args
     assert "-f mp4" in args
 
@@ -77,9 +80,15 @@ def test_build_encode_args_videotoolbox_h264():
     assert "libx264" not in args and "main10" not in args
 
 
-def decode_all(path: Path) -> list[np.ndarray]:
+def decode_yuv(path: Path) -> list[Yuv420]:
     info = probe(path)
     with Decoder(path, info) as dec:
+        return list(dec)
+
+
+def decode_rgb(path: Path) -> list[np.ndarray]:
+    info = probe(path)
+    with Decoder(path, info, size=(info.width, info.height)) as dec:
         return list(dec)
 
 
@@ -92,16 +101,18 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
 @pytest.mark.slow
 def test_decode_frame_count_and_dtype(make_video):
     src = make_video("hlg.mov", codec="hevc", bit_depth=10, hlg=True)
-    frames = decode_all(src)
+    frames = decode_yuv(src)
     assert abs(len(frames) - 60) <= 1
-    assert frames[0].dtype == np.uint16 and frames[0].shape == (240, 320, 3)
+    assert frames[0].y.dtype == np.uint16 and frames[0].y.shape == (240, 320)
+    assert frames[0].u.shape == (120, 160)
+    assert 255 < frames[0].y.max() <= 1023  # 10-bit codes, not scaled to 16 bits
 
 
 @pytest.mark.slow
 def test_decode_rotated(make_video):
     src = make_video("rot.mov", codec="hevc", bit_depth=10, hlg=True, rotate=90)
-    frames = decode_all(src)
-    assert frames[0].shape == (320, 240, 3)
+    frames = decode_yuv(src)
+    assert frames[0].y.shape == (320, 240)
 
 
 def test_thumbnail_size_caps_long_side_and_keeps_even():
@@ -170,9 +181,9 @@ def test_passthrough_roundtrip(make_video, tmp_path, name, kwargs, encoder):
             capture_output=True, text=True, check=True,
         ).stdout
         assert json.loads(tag)["streams"][0]["codec_tag_string"] == "hvc1"
-    # CRF 18 + 4:2:0 round trip lands around 37-39 dB on testsrc2; a wrong
-    # YUV<->RGB matrix drops it to about 31 dB
-    values = [psnr(fa, fb) for fa, fb in zip(decode_all(src), decode_all(dst))]
+    # CRF 18 lands around 37-39 dB on testsrc2; a wrong colour matrix on the way
+    # through drops it to about 31 dB
+    values = [psnr(fa, fb) for fa, fb in zip(decode_rgb(src), decode_rgb(dst))]
     assert np.mean(values) > 34
 
 
@@ -197,6 +208,6 @@ def test_encoder_failure_raises(make_video, tmp_path):
     enc = Encoder(src, tmp_path / "bad.mp4", bad)
     with pytest.raises(RuntimeFailure, match="ffmpeg"):
         for _ in range(30):
-            enc.write(np.zeros((bad.height, bad.width, 3), dtype=np.uint8))
+            enc.write(Yuv420.empty(bad.width, bad.height, 8))
         enc.close()
     assert not (tmp_path / "bad.mp4").exists()

@@ -58,7 +58,8 @@ def options(src: Path, dst: Path, effect="pixelsort", seed=1, intensity=1.0) -> 
 
 
 def frames(path: Path) -> list[np.ndarray]:
-    with Decoder(path, probe(path)) as dec:
+    info = probe(path)
+    with Decoder(path, info, size=(info.width, info.height)) as dec:
         return [f.copy() for f in dec]
 
 

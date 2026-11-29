@@ -17,6 +17,7 @@ from glitchy.mask import block_region, mosaic
 from glitchy.motion import MOTIONS
 from glitchy.overlap import BackgroundWriter, prefetch
 from glitchy.probe import VideoInfo
+from glitchy.yuv import ColorModel, Yuv420, even_region, read_rgb, write_rgb
 
 DETECT_LONG_SIDE = 1280
 # mosaic blocks across the scaled face box at intensity 0 and 1; recognition of
@@ -78,7 +79,8 @@ class _Progress:
 class _Glitcher:
     """Mosaics every planned box, then styles the mosaic with the chosen effect."""
 
-    def __init__(self, opts: Options):
+    def __init__(self, opts: Options, info: VideoInfo):
+        self._model = ColorModel.from_info(info)
         self._effect = EFFECTS[opts.effect]
         self._base = base_params(opts.effect, opts.intensity)
         self._motion = MOTIONS[opts.motion]
@@ -94,19 +96,23 @@ class _Glitcher:
             self._state[track_id] = (self._motion(rng), rng)
         return self._state[track_id]
 
-    def apply(self, frame: np.ndarray, boxes: list[Box]) -> np.ndarray:
+    def apply(self, frame: Yuv420, boxes: list[Box]) -> Yuv420:
         """Edit frame in place: hard edges, so no original pixel survives inside a region."""
-        h, w = frame.shape[:2]
+        w, h = frame.width, frame.height
         for box in boxes:
             bx, by, bw, bh = box.bbox
             bbox_px = (round(bx * w), round(by * h), round(bw * w), round(bh * h))
-            (x, y, rw, rh), block, offset = block_region(bbox_px, (w, h), self._cells, REGION_SCALE)
-            if rw == 0 or rh == 0:
+            region, block, (ox, oy) = block_region(bbox_px, (w, h), self._cells, REGION_SCALE)
+            if region[2] == 0 or region[3] == 0:
                 continue
+            # chroma is shared by 2x2 pixels, so edit whole chroma sites; the
+            # extra row/column becomes a sliver of the neighbouring block
+            even = even_region(region, (w, h))
+            offset = ((ox - (region[0] - even[0])) % block, (oy - (region[1] - even[1])) % block)
             motion, rng = self._track_state(box.track)
-            roi = frame[y : y + rh, x : x + rw]
             params = motion.frame_params(self._base)
-            frame[y : y + rh, x : x + rw] = self._effect(mosaic(roi, block, offset), params, rng, block)
+            roi = mosaic(read_rgb(frame, even, self._model), block, offset)
+            write_rgb(frame, even, self._effect(roi, params, rng, block), self._model)
         return frame
 
 
@@ -140,7 +146,7 @@ def run(
         file=sys.stderr,
     )
 
-    glitcher = _Glitcher(opts)
+    glitcher = _Glitcher(opts, info)
     progress = _Progress("render", total)
     tmp = _tmp_path(opts.output)
     encoder = Encoder(opts.input, tmp, info, opts.encoder)

@@ -8,6 +8,7 @@ import numpy as np
 
 from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.probe import VideoInfo
+from glitchy.yuv import MATRIX_NAMES, Yuv420
 
 CRF = "18"
 # hevc/h264_videotoolbox quality; 65 matched x265 CRF 18 in SSIM on a 4K HLG
@@ -15,37 +16,25 @@ CRF = "18"
 VT_QUALITY = "65"
 _STDERR_TAIL = 40
 
-# ffprobe colorspace name -> swscale color matrix name
-_SWS_MATRIX = {
-    "bt2020nc": "bt2020",
-    "bt2020c": "bt2020",
-    "bt709": "bt709",
-    "smpte170m": "bt601",
-    "bt470bg": "bt601",
-}
 _SWS_RANGE = {"tv": "tv", "pc": "pc"}
 
 
 def _raw_pix_fmt(info: VideoInfo) -> str:
-    return "rgb48le" if info.bit_depth > 8 else "rgb24"
+    return "yuv420p10le" if info.bit_depth > 8 else "yuv420p"
 
 
-def _dtype(info: VideoInfo) -> type:
-    return np.uint16 if info.bit_depth > 8 else np.uint8
-
-
-def _scale_filter(info: VideoInfo, direction: str, size: tuple[int, int] | None = None) -> str:
-    opts = [f"w={size[0]}", f"h={size[1]}"] if size else []
-    matrix = _SWS_MATRIX.get(info.color_space or "")
+def _thumbnail_filter(info: VideoInfo, size: tuple[int, int]) -> str:
+    opts = [f"w={size[0]}", f"h={size[1]}"]
+    matrix = MATRIX_NAMES.get(info.color_space or "")
     if matrix:
-        opts.append(f"{direction}_color_matrix={matrix}")
+        opts.append(f"in_color_matrix={matrix}")
     yuv_range = _SWS_RANGE.get(info.color_range or "")
     if yuv_range:
-        opts.append(f"{direction}_range={yuv_range}")
-    return "scale=" + ":".join(opts) if opts else "null"
+        opts.append(f"in_range={yuv_range}")
+    return "scale=" + ":".join(opts)
 
 
-def _output_filter(info: VideoInfo) -> str:
+def _output_filter(info: VideoInfo) -> list[str]:
     # hevc_videotoolbox takes colour info from the frames, not from -color_*
     # options, so tag the frames themselves
     params = {
@@ -55,8 +44,7 @@ def _output_filter(info: VideoInfo) -> str:
         "range": info.color_range,
     }
     tags = ":".join(f"{k}={v}" for k, v in params.items() if v)
-    scale = _scale_filter(info, "out")
-    return f"{scale},setparams={tags}" if tags else scale
+    return ["-vf", f"setparams={tags}"] if tags else []
 
 
 def _container(path: Path) -> str:
@@ -86,14 +74,14 @@ def thumbnail_size(info: VideoInfo, long_side: int) -> tuple[int, int]:
 
 
 def build_decode_args(path: Path, info: VideoInfo, size: tuple[int, int] | None = None) -> list[str]:
-    """Frames at full depth, or 8-bit frames scaled to `size` for detection."""
-    pix_fmt = "rgb24" if size else _raw_pix_fmt(info)
+    """Frames as the source's YUV, or 8-bit RGB scaled to `size` for detection."""
+    scale = ["-vf", _thumbnail_filter(info, size)] if size else []
     return [
         "ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
         "-map", "0:v:0", "-an", "-sn", "-dn",
-        "-vf", _scale_filter(info, "in", size),
+        *scale,
         "-fps_mode", "cfr", "-r", str(info.fps),
-        "-f", "rawvideo", "-pix_fmt", pix_fmt, "-",
+        "-f", "rawvideo", "-pix_fmt", "rgb24" if size else _raw_pix_fmt(info), "-",
     ]
 
 
@@ -117,7 +105,7 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "sof
         args += ["-c:a", "copy"]
     args += [
         "-map_metadata", "1", "-movflags", "use_metadata_tags",
-        "-vf", _output_filter(info),
+        *_output_filter(info),
         "-pix_fmt", out_pix_fmt,
     ]
     tags = {
@@ -160,10 +148,15 @@ def build_encode_args(src: Path, dst: Path, info: VideoInfo, encoder: str = "sof
 
 
 class Decoder:
+    """Yields Yuv420 frames, or RGB arrays when a thumbnail `size` is given."""
+
     def __init__(self, path: Path, info: VideoInfo, size: tuple[int, int] | None = None):
-        self._size = size or (info.width, info.height)
-        self._dtype = np.uint8 if size else _dtype(info)
-        self._frame_bytes = self._size[0] * self._size[1] * 3 * np.dtype(self._dtype).itemsize
+        self._size = size
+        self._info = info
+        if size:
+            self._frame_bytes = size[0] * size[1] * 3
+        else:
+            self._frame_bytes = Yuv420.frame_bytes(info.width, info.height, info.bit_depth)
         # Unbuffered + readinto: a buffered read() of a 50 MB 4K frame copies it
         # through 64 KB pipe chunks twice and halves throughput on macOS.
         self._proc = subprocess.Popen(
@@ -190,10 +183,13 @@ class Decoder:
             got += n
         return buf
 
-    def __iter__(self) -> Iterator[np.ndarray]:
-        shape = (self._size[1], self._size[0], 3)
+    def __iter__(self) -> Iterator[Yuv420 | np.ndarray]:
+        info = self._info
         while (buf := self._read_frame()) is not None:
-            yield np.frombuffer(buf, dtype=self._dtype).reshape(shape)
+            if self._size:
+                yield np.frombuffer(buf, dtype=np.uint8).reshape(self._size[1], self._size[0], 3)
+            else:
+                yield Yuv420(buf, info.width, info.height, info.bit_depth)
         if self._proc.wait() != 0:
             raise RuntimeFailure(f"ffmpeg decode failed:\n{self._stderr.text()}")
 
@@ -201,15 +197,14 @@ class Decoder:
 class Encoder:
     def __init__(self, src: Path, dst_tmp: Path, info: VideoInfo, encoder: str = "software"):
         self._dst = dst_tmp
-        self._dtype = _dtype(info)
         self._proc = subprocess.Popen(
             build_encode_args(src, dst_tmp, info, encoder), stdin=subprocess.PIPE, stderr=subprocess.PIPE
         )
         self._stderr = _StderrTail(self._proc.stderr)
 
-    def write(self, frame: np.ndarray) -> None:
+    def write(self, frame: Yuv420) -> None:
         try:
-            self._proc.stdin.write(memoryview(np.ascontiguousarray(frame, dtype=self._dtype)).cast("B"))
+            self._proc.stdin.write(memoryview(frame.data).cast("B"))
         except BrokenPipeError:
             self._fail()
 
