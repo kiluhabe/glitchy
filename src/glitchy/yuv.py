@@ -5,7 +5,6 @@ pipe bytes per frame; the effect only touches the face regions.
 """
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
 from glitchy.probe import VideoInfo
@@ -21,6 +20,7 @@ MATRIX_NAMES = {
 _KR_KB = {"bt2020": (0.2627, 0.0593), "bt709": (0.2126, 0.0722), "bt601": (0.299, 0.114)}
 
 Region = tuple[int, int, int, int]  # x, y, w, h in pixels
+Cells = tuple[np.ndarray, np.ndarray]  # cell widths along x and along y
 
 
 def _dtype(bit_depth: int) -> type:
@@ -91,31 +91,41 @@ def _chroma_slices(region: Region) -> tuple[slice, slice]:
     return slice(y // 2, (y + h + 1) // 2), slice(x // 2, (x + w + 1) // 2)
 
 
-def read_rgb(
-    frame: Yuv420, region: Region, model: ColorModel, size: tuple[int, int] | None = None
-) -> np.ndarray:
+def _starts(widths: np.ndarray) -> np.ndarray:
+    return np.concatenate([[0], np.cumsum(widths)[:-1]])
+
+
+def _cell_means(a: np.ndarray, cells: Cells) -> np.ndarray:
+    xw, yw = cells
+    sums = np.add.reduceat(np.add.reduceat(a, _starts(yw), axis=0, dtype=np.float64), _starts(xw), axis=1)
+    return (sums / np.outer(yw, xw)).astype(np.float32)
+
+
+def _enlarge(a: np.ndarray, cells: Cells) -> np.ndarray:
+    xw, yw = cells
+    return np.repeat(np.repeat(a, yw, axis=0), xw, axis=1)
+
+
+def read_rgb(frame: Yuv420, region: Region, model: ColorModel, cells: Cells | None = None) -> np.ndarray:
     """R'G'B' of an even-aligned region, in the effects' integer scale.
 
-    With `size` (w, h) the region is area-averaged down to that size first.
+    With `cells`, one pixel per cell: the mean of the cell.
     """
     x, y, w, h = region
     y0, ys, c0, cs = model._levels()
     rows, cols = _chroma_slices(region)
-    luma_plane = frame.y[y : y + h, x : x + w]
-    if size is None or size == (w, h):
-        luma = luma_plane.astype(np.float32)
 
-        def chroma(plane: np.ndarray) -> np.ndarray:
-            c = plane[rows, cols].astype(np.float32)
-            return np.repeat(np.repeat(c, 2, axis=0), 2, axis=1)[:h, :w]
+    def chroma(plane: np.ndarray) -> np.ndarray:
+        c = plane[rows, cols]
+        return np.repeat(np.repeat(c, 2, axis=0), 2, axis=1)[:h, :w]
+
+    luma, cb, cr = frame.y[y : y + h, x : x + w], chroma(frame.u), chroma(frame.v)
+    if cells is None:
+        luma, cb, cr = (p.astype(np.float32) for p in (luma, cb, cr))
     else:
-        luma = cv2.resize(luma_plane, size, interpolation=cv2.INTER_AREA).astype(np.float32)
-
-        def chroma(plane: np.ndarray) -> np.ndarray:
-            return cv2.resize(plane[rows, cols], size, interpolation=cv2.INTER_AREA).astype(np.float32)
-
+        luma, cb, cr = (_cell_means(p, cells) for p in (luma, cb, cr))
     luma = (luma - y0) / ys
-    cb, cr = (chroma(frame.u) - c0) / cs, (chroma(frame.v) - c0) / cs
+    cb, cr = (cb - c0) / cs, (cr - c0) / cs
     r = luma + 2 * (1 - model.kr) * cr
     b = luma + 2 * (1 - model.kb) * cb
     g = (luma - model.kr * r - model.kb * b) / (1 - model.kr - model.kb)
@@ -130,10 +140,10 @@ def _half(c: np.ndarray) -> np.ndarray:
     return c.reshape(c.shape[0] // 2, 2, c.shape[1] // 2, 2).mean(axis=(1, 3))
 
 
-def write_rgb(frame: Yuv420, region: Region, rgb: np.ndarray, model: ColorModel) -> None:
+def write_rgb(frame: Yuv420, region: Region, rgb: np.ndarray, model: ColorModel, cells: Cells | None = None) -> None:
     """Write R'G'B' back into an even-aligned region of the frame.
 
-    An rgb smaller than the region is enlarged with hard pixel edges to fill it.
+    With `cells`, each rgb pixel fills its cell with hard edges.
     """
     x, y, w, h = region
     y0, ys, c0, cs = model._levels()
@@ -143,21 +153,13 @@ def write_rgb(frame: Yuv420, region: Region, rgb: np.ndarray, model: ColorModel)
     luma = model.kr * r + (1 - model.kr - model.kb) * g + model.kb * b
     cb = (b - luma) / (2 * (1 - model.kb))
     cr = (r - luma) / (2 * (1 - model.kr))
+    if cells is not None:
+        luma, cb, cr = (_enlarge(p, cells) for p in (luma, cb, cr))
 
     def code(v: np.ndarray, offset: float, scale: float) -> np.ndarray:
         return np.clip(v * scale + offset + 0.5, 0, top).astype(frame.data.dtype)
 
     rows, cols = _chroma_slices(region)
-    if rgb.shape[:2] == (h, w):
-        frame.y[y : y + h, x : x + w] = code(luma, y0, ys)
-        frame.u[rows, cols] = code(_half(cb), c0, cs)
-        frame.v[rows, cols] = code(_half(cr), c0, cs)
-        return
-    chroma_size = (cols.stop - cols.start, rows.stop - rows.start)
-
-    def enlarge(v: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-        return cv2.resize(v, size, interpolation=cv2.INTER_NEAREST)
-
-    frame.y[y : y + h, x : x + w] = enlarge(code(luma, y0, ys), (w, h))
-    frame.u[rows, cols] = enlarge(code(cb, c0, cs), chroma_size)
-    frame.v[rows, cols] = enlarge(code(cr, c0, cs), chroma_size)
+    frame.y[y : y + h, x : x + w] = code(luma, y0, ys)
+    frame.u[rows, cols] = code(_half(cb), c0, cs)
+    frame.v[rows, cols] = code(_half(cr), c0, cs)

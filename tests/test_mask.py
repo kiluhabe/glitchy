@@ -1,6 +1,6 @@
 import numpy as np
 
-from glitchy.mask import block_region, mosaic
+from glitchy.mask import block_cells, block_region, mosaic
 
 
 def test_region_covers_scaled_box_on_a_block_grid():
@@ -55,3 +55,25 @@ def test_mosaic_matches_reference_on_odd_sizes_and_offsets():
         for gx in np.unique(xs):
             cell = roi[ys == gy][:, xs == gx]
             assert np.allclose(out[ys == gy][:, xs == gx], cell.reshape(-1, 3).mean(0), atol=0.51)
+
+
+def boundaries(widths):
+    return set(np.cumsum(widths).tolist())
+
+
+def test_block_cells_split_each_block_and_keep_its_edges():
+    # region of 1000 px starting 37 px into a 150 px block, drawn at 32 px a block
+    widths, offset = block_cells(1000, 150, 37, 32)
+    assert widths.sum() == 1000 and widths.min() >= 1
+    block_edges = {150 - 37 + 150 * i for i in range(6)} | {1000}
+    assert block_edges <= boundaries(widths)
+    first = np.searchsorted(np.cumsum(widths), 150 - 37) + 1
+    assert offset == 32 - first
+    full = widths[first : first + 32]
+    assert full.sum() == 150 and full.max() - full.min() <= 1
+
+
+def test_block_cells_keep_a_one_pixel_sliver_one_pixel_wide():
+    widths, offset = block_cells(301, 150, 149, 32)
+    assert widths[0] == 1 and offset == 31
+    assert {1, 151, 301} <= boundaries(widths)

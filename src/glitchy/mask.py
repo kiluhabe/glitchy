@@ -28,6 +28,21 @@ def block_region(
     return (x0, y0, max(0, x1 - x0), max(0, y1 - y0)), block, ((x0 - gx) % block, (y0 - gy) % block)
 
 
+def block_cells(length: int, block: int, offset: int, small: int) -> tuple[np.ndarray, int]:
+    """Split a region's blocks along one axis into cells for drawing each block
+    `small` cells wide; returns the cell widths and how many cells the region
+    starts into its first block.
+
+    Block edges stay cell edges, so a downscaled mosaic keeps the exact grid.
+    """
+    edges = [0, *range(block - offset, length, block), length]
+    widths = []
+    for width in np.diff(edges):
+        n = max(1, round(width * small / block))
+        widths.append(np.diff(np.round(np.linspace(0, width, n + 1)).astype(int)))
+    return np.concatenate(widths), (small - len(widths[0])) % small
+
+
 def mosaic(roi: np.ndarray, block: int, offset: tuple[int, int]) -> np.ndarray:
     """Replace each grid block with its mean colour.
 

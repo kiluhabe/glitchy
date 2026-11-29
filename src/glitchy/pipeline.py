@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 import time
@@ -13,7 +14,7 @@ from glitchy.effects import EFFECTS
 from glitchy.effects.params import base_params
 from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.ffio import Decoder, Encoder, thumbnail_size
-from glitchy.mask import block_region, mosaic
+from glitchy.mask import block_cells, block_region, mosaic
 from glitchy.motion import MOTIONS
 from glitchy.names import DETAIL_RANGE
 from glitchy.overlap import BackgroundWriter, prefetch
@@ -111,18 +112,20 @@ class _Glitcher:
             # chroma is shared by 2x2 pixels, so edit whole chroma sites; the
             # extra row/column becomes a sliver of the neighbouring block
             even = even_region(region, (w, h))
-            ox, oy = ox - (region[0] - even[0]), oy - (region[1] - even[1])
-            # Blocks wider than `detail` pixels are drawn downscaled by `scale`:
-            # the mosaic has no finer detail to lose, and the effects run on
-            # scale**2 fewer pixels.
-            small = max(2, round(block / max(1, block // self._detail)))
-            scale = block / small
-            size = (max(1, round(even[2] / scale)), max(1, round(even[3] / scale)))
-            offset = (round(ox / scale) % small, round(oy / scale) % small)
+            offset = ((ox - (region[0] - even[0])) % block, (oy - (region[1] - even[1])) % block)
+            # Blocks wider than `detail` pixels are drawn `small` cells wide and
+            # enlarged: the mosaic has no finer detail to lose, the effects run
+            # on far fewer pixels, and cells keep the exact block edges.
+            small, cells = math.ceil(block / math.ceil(block / self._detail)), None
+            if small < block:
+                (xw, sx), (yw, sy) = (block_cells(n, block, o, small) for n, o in zip(even[2:], offset))
+                cells, offset = (xw, yw), (sx, sy)
+            else:
+                small = block
             motion, rng = self._track_state(box.track)
             params = motion.frame_params(self._base)
-            roi = mosaic(read_rgb(frame, even, self._model, size), small, offset)
-            write_rgb(frame, even, self._effect(roi, params, rng, small), self._model)
+            roi = mosaic(read_rgb(frame, even, self._model, cells), small, offset)
+            write_rgb(frame, even, self._effect(roi, params, rng, small), self._model, cells)
         return frame
 
 

@@ -148,7 +148,8 @@ def test_seed_reproducible(make_video, tmp_path):
         assert np.array_equal(fa, fb)
 
 
-def test_glitcher_low_detail_matches_full_resolution_mosaic():
+@pytest.mark.parametrize("bbox", [(0.31, 0.27, 0.35, 0.45), (0.003, 0.5, 0.4, 0.6), (0.0, 0.0, 1.0, 1.0)])
+def test_glitcher_low_detail_keeps_the_full_resolution_grid(bbox):
     from fractions import Fraction
 
     info = VideoInfo(
@@ -158,21 +159,26 @@ def test_glitcher_low_detail_matches_full_resolution_mosaic():
     )
     rng = np.random.default_rng(0)
     src = Yuv420.empty(1280, 720, 10)
-    ramp = np.linspace(100, 900, 1280)[None, :] + np.linspace(0, 40, 720)[:, None]
+    ramp = np.linspace(100, 900, 1280)[None, :] + np.linspace(0, 300, 720)[:, None]
     src.y[:] = ramp + rng.integers(-30, 30, src.y.shape)
     src.u[:] = rng.integers(480, 545, src.u.shape)
     src.v[:] = rng.integers(480, 545, src.v.shape)
-    box = [Box(0, (0.31, 0.27, 0.35, 0.45))]
 
     def render(detail):
         frame = Yuv420(bytearray(src.data.tobytes()), 1280, 720, 10)
         opts = replace(options(Path("in.mov"), Path("out.mov"), "block", intensity=0.0), detail=detail)
-        return _Glitcher(opts, info).apply(frame, box)
+        return _Glitcher(opts, info).apply(frame, [Box(0, bbox)])
 
     full, low = render(10_000), render(16)
-    region = (slice(200, 500), slice(420, 820))
-    diff = np.abs(full.y[region].astype(int) - low.y[region].astype(int))
-    assert np.median(diff) <= 3  # same block means, edges may move by a few pixels
-    changed = low.y[region] != src.y[region]
-    assert changed.mean() > 0.97
-    assert (low.y[:, :300] == src.y[:, :300]).all()
+    changed = low.y != src.y
+    rows, cols = np.nonzero(changed)
+    region = (slice(rows.min(), rows.max() + 1), slice(cols.min(), cols.max() + 1))
+    assert changed[region].mean() > 0.97 and (low.u[region[0].start // 2 + 1] != src.u[region[0].start // 2 + 1]).any()
+    # block edges sit at the same pixels (judged on luma: chroma has so few
+    # levels that neighbouring blocks often match by chance)
+    edges_full, edges_low = (np.diff(p.y.astype(int), axis=1) != 0 for p in (full, low))
+    assert (edges_full == edges_low).mean() > 0.9999
+    for plane in ("y", "u", "v"):
+        a, b = getattr(full, plane), getattr(low, plane)
+        # cells of unequal width are averaged evenly: means move by a few codes of 1023
+        assert np.abs(a.astype(int) - b.astype(int)).max() <= 8

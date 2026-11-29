@@ -62,8 +62,8 @@ def test_motion_names_match_registry():
         ["--effect", "blur"],
         ["--target", "person"],
         ["--encoder", "nvenc"],
-        ["--detail", "8"],
-        ["--detail", "64"],
+        ["--detail", "15"],
+        ["--detail", "49"],
     ],
 )
 def test_cli_rejects_bad_args(tmp_path, extra):
