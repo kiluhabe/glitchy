@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from glitchy.errors import GlitchyError, UsageError
-from glitchy.names import EFFECT_NAMES, ENCODER_NAMES, MOTION_NAMES, TARGET_NAMES
+from glitchy.names import DETAIL_RANGE, EFFECT_NAMES, ENCODER_NAMES, MOTION_NAMES, TARGET_NAMES
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,6 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="software (libx265/libx264, smallest files) or videotoolbox "
         "(macOS hardware, much faster, about 30%% larger files)",
     )
+    lo, hi = DETAIL_RANGE
+    parser.add_argument(
+        "--detail", type=int, default=(lo + hi) // 2,
+        help=f"{lo}-{hi} (default {(lo + hi) // 2}): pixels each mosaic block is drawn with; "
+        "higher keeps finer glitch detail on large faces but is slower",
+    )
     parser.add_argument("--seed", type=int, help="fix the jitter randomness")
     parser.add_argument("--force", action="store_true", help="overwrite an existing output")
     return parser
@@ -54,6 +60,8 @@ def _run(args: argparse.Namespace) -> None:
         raise UsageError(f"input file not found: {args.input}")
     if not 0.0 <= args.intensity <= 1.0:
         raise UsageError(f"--intensity must be within 0.0-1.0, got {args.intensity}")
+    if not DETAIL_RANGE[0] <= args.detail <= DETAIL_RANGE[1]:
+        raise UsageError(f"--detail must be within {DETAIL_RANGE[0]}-{DETAIL_RANGE[1]}, got {args.detail}")
     if args.max_faces < 1:
         raise UsageError(f"--max-faces must be at least 1, got {args.max_faces}")
     spec = parse_detector_spec(args.detector)
@@ -77,6 +85,7 @@ def _run(args: argparse.Namespace) -> None:
         seed=args.seed,
         force=args.force,
         encoder=args.encoder,
+        detail=args.detail,
     )
     run(opts, info)
     print(f"wrote {output}", file=sys.stderr)

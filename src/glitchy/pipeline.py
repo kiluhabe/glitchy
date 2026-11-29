@@ -15,6 +15,7 @@ from glitchy.errors import RuntimeFailure, UsageError
 from glitchy.ffio import Decoder, Encoder, thumbnail_size
 from glitchy.mask import block_region, mosaic
 from glitchy.motion import MOTIONS
+from glitchy.names import DETAIL_RANGE
 from glitchy.overlap import BackgroundWriter, prefetch
 from glitchy.probe import VideoInfo
 from glitchy.yuv import ColorModel, Yuv420, even_region, read_rgb, write_rgb
@@ -39,6 +40,7 @@ class Options:
     seed: int | None
     force: bool
     encoder: str = "software"
+    detail: int = sum(DETAIL_RANGE) // 2
 
 
 OUTPUT_SUFFIXES = (".mov", ".mp4", ".m4v")
@@ -87,6 +89,7 @@ class _Glitcher:
         lo, hi = MOSAIC_CELLS
         self._cells = round(lo + (hi - lo) * opts.intensity)
         self._seed = opts.seed
+        self._detail = opts.detail
         self._state: dict[int, tuple] = {}
 
     def _track_state(self, track_id: int):
@@ -108,11 +111,18 @@ class _Glitcher:
             # chroma is shared by 2x2 pixels, so edit whole chroma sites; the
             # extra row/column becomes a sliver of the neighbouring block
             even = even_region(region, (w, h))
-            offset = ((ox - (region[0] - even[0])) % block, (oy - (region[1] - even[1])) % block)
+            ox, oy = ox - (region[0] - even[0]), oy - (region[1] - even[1])
+            # Blocks wider than `detail` pixels are drawn downscaled by `scale`:
+            # the mosaic has no finer detail to lose, and the effects run on
+            # scale**2 fewer pixels.
+            small = max(2, round(block / max(1, block // self._detail)))
+            scale = block / small
+            size = (max(1, round(even[2] / scale)), max(1, round(even[3] / scale)))
+            offset = (round(ox / scale) % small, round(oy / scale) % small)
             motion, rng = self._track_state(box.track)
             params = motion.frame_params(self._base)
-            roi = mosaic(read_rgb(frame, even, self._model), block, offset)
-            write_rgb(frame, even, self._effect(roi, params, rng, block), self._model)
+            roi = mosaic(read_rgb(frame, even, self._model, size), small, offset)
+            write_rgb(frame, even, self._effect(roi, params, rng, small), self._model)
         return frame
 
 

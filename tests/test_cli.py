@@ -62,6 +62,8 @@ def test_motion_names_match_registry():
         ["--effect", "blur"],
         ["--target", "person"],
         ["--encoder", "nvenc"],
+        ["--detail", "8"],
+        ["--detail", "64"],
     ],
 )
 def test_cli_rejects_bad_args(tmp_path, extra):
@@ -80,3 +82,11 @@ def test_effect_defaults_to_block():
     from glitchy.cli import build_parser
 
     assert build_parser().parse_args(["clip.mov"]).effect == "block"
+
+
+def test_detail_defaults_to_the_middle_of_its_range():
+    from glitchy.cli import build_parser
+    from glitchy.pipeline import DETAIL_RANGE
+
+    args = build_parser().parse_args(["clip.mov"])
+    assert args.detail == sum(DETAIL_RANGE) // 2 == 32

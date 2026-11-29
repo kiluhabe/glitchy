@@ -103,3 +103,23 @@ def test_read_rgb_matches_ffmpeg_conversion(make_video, kind, kwargs):
     peak = float(np.iinfo(dtype).max)
     mse = np.mean((ref - got) ** 2)
     assert 10 * np.log10(peak**2 / mse) > 40
+
+
+def test_read_rgb_to_a_smaller_size_averages_areas():
+    model = ColorModel.from_info(HLG)
+    frame = blank(HLG, 64, 512, 512)
+    frame.y[20:40, 10:50] = 940  # left half of the region white, right half black
+    rgb = read_rgb(frame, (10, 20, 80, 20), model, size=(8, 2))
+    assert rgb.shape == (2, 8, 3)
+    assert (rgb[:, :4] == 65535).all() and (rgb[:, 4:] == 0).all()
+
+
+def test_write_rgb_from_a_smaller_image_fills_the_whole_region():
+    model = ColorModel.from_info(HLG)
+    frame = blank(HLG, 500, 512, 512)
+    small = np.zeros((2, 4, 3), np.uint16)
+    small[:, 2:] = 65535
+    write_rgb(frame, (10, 20, 40, 30), small, model)
+    assert (frame.y[20:50, 10:30] == 64).all() and (frame.y[20:50, 30:50] == 940).all()
+    assert (frame.u[10:25, 5:25] == 512).all()
+    assert (frame.y[:20] == 500).all() and (frame.y[:, :10] == 500).all() and (frame.y[:, 50:] == 500).all()

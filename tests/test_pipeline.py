@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -6,8 +7,10 @@ import pytest
 from glitchy.detect import Detection, DetectorSpec
 from glitchy.errors import RuntimeFailure
 from glitchy.ffio import Decoder
-from glitchy.pipeline import Options, run
-from glitchy.probe import probe
+from glitchy.coverage import Box
+from glitchy.pipeline import Options, _Glitcher, run
+from glitchy.probe import VideoInfo, probe
+from glitchy.yuv import Yuv420
 
 pytestmark = pytest.mark.slow
 
@@ -143,3 +146,33 @@ def test_seed_reproducible(make_video, tmp_path):
     run(options(src, out2, "displace", seed=5), probe(src), detector_factory=face())
     for fa, fb in zip(frames(out1), frames(out2)):
         assert np.array_equal(fa, fb)
+
+
+def test_glitcher_low_detail_matches_full_resolution_mosaic():
+    from fractions import Fraction
+
+    info = VideoInfo(
+        codec="hevc", width=1280, height=720, fps=Fraction(30), frame_count=1, bit_depth=10,
+        pix_fmt="yuv420p10le", color_primaries="bt2020", color_transfer="arib-std-b67",
+        color_space="bt2020nc", color_range="tv", rotation=0, audio_streams=(),
+    )
+    rng = np.random.default_rng(0)
+    src = Yuv420.empty(1280, 720, 10)
+    ramp = np.linspace(100, 900, 1280)[None, :] + np.linspace(0, 40, 720)[:, None]
+    src.y[:] = ramp + rng.integers(-30, 30, src.y.shape)
+    src.u[:] = rng.integers(480, 545, src.u.shape)
+    src.v[:] = rng.integers(480, 545, src.v.shape)
+    box = [Box(0, (0.31, 0.27, 0.35, 0.45))]
+
+    def render(detail):
+        frame = Yuv420(bytearray(src.data.tobytes()), 1280, 720, 10)
+        opts = replace(options(Path("in.mov"), Path("out.mov"), "block", intensity=0.0), detail=detail)
+        return _Glitcher(opts, info).apply(frame, box)
+
+    full, low = render(10_000), render(16)
+    region = (slice(200, 500), slice(420, 820))
+    diff = np.abs(full.y[region].astype(int) - low.y[region].astype(int))
+    assert np.median(diff) <= 3  # same block means, edges may move by a few pixels
+    changed = low.y[region] != src.y[region]
+    assert changed.mean() > 0.97
+    assert (low.y[:, :300] == src.y[:, :300]).all()
